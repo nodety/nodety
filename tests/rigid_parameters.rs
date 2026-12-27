@@ -419,3 +419,83 @@ fn a_rigid_parameter_fits_a_field_of_its_type() {
     assert_eq!(program(1).errors(), []);
     assert_eq!(program(2).errors().len(), 1);
 }
+
+/// An intersection with a rigid parameter is a subtype of both sides, and of what it is with the parameter's bound.
+#[test]
+fn an_intersection_with_a_rigid_parameter_is_a_subtype_of_its_sides() {
+    let scope = rigid_scope("<rigid C extends {a: Integer}, rigid D extends {}>");
+    let child = "C & {place: Integer}";
+    for parent in [
+        "C",
+        "{}",
+        "{place: Integer}",
+        "{a: Integer, place: Integer}",
+        "{a: Comparable} | String",
+        "C & {place: Integer}",
+        "{place: Comparable} & C",
+        "({place: Comparable} & C) | String",
+    ] {
+        assert_eq!(supertype(parent, child, &scope), SupertypeResult::Supertype, "{parent}");
+    }
+    for parent in ["D", "String", "{a: String}", "{place: String}", "{b: Integer}", "C & {place: String}", "C & D"] {
+        assert_eq!(supertype(parent, child, &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics), "{parent}");
+    }
+    assert_eq!(supertype("C & D", "{a: 1}", &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics));
+}
+
+/// Each node adds a field to rows of the unknown type `C`.
+#[test]
+fn rows_of_a_rigid_type_can_get_more_fields() {
+    let add = |field: &str| format!("<T extends {{}}>(Array<T>) -> (Array<T & {{{field}: Integer}}>)");
+    let (place, points) = (add("place"), add("points"));
+    let program = |sink| {
+        Program::new(
+            &[
+                ("<rigid C extends {}>() -> ()", None),
+                ("() -> (Array<C>)", Some(0)),
+                (&place, Some(0)),
+                (&points, Some(0)),
+                (sink, Some(0)),
+            ],
+            &[(1, 2, 0, 0), (2, 3, 0, 0), (3, 4, 0, 0)],
+        )
+    };
+    for sink in ["(Array<{place: Integer, points: Integer}>) -> ()", "(Array<C>) -> ()"] {
+        assert_eq!(program(sink).errors(), [], "{sink}");
+    }
+    assert_eq!(program("(Array<{name: String}>) -> ()").errors().len(), 1);
+}
+
+/// Reads the field `a` of a row of the type `C`, of which only the bound is known.
+#[test]
+fn a_field_of_a_rigid_type_is_the_field_of_its_bound() {
+    let read = "<T extends {}, K extends keyof T>(T, K) -> (T[K])";
+    let program = |sink| {
+        Program::new(
+            &[
+                ("<rigid C extends {a: Integer}>() -> ()", None),
+                ("() -> (C, 'a')", Some(0)),
+                (read, Some(0)),
+                ("<T>(T) -> (T)", Some(0)),
+                (sink, Some(0)),
+            ],
+            &[(1, 2, 0, 0), (1, 2, 1, 1), (2, 3, 0, 0), (3, 4, 0, 0)],
+        )
+    };
+    for sink in ["(Integer) -> ()", "(C['a']) -> ()"] {
+        assert_eq!(program(sink).errors(), [], "{sink}");
+    }
+    assert_eq!(program("(String) -> ()").errors().len(), 1);
+
+    let scope = rigid_scope("<rigid C extends {a: Integer}, rigid K extends 'a' | 'b'>");
+    assert_eq!(supertype("Integer | String", "{a: 1, b: String}[K]", &scope), SupertypeResult::Supertype);
+    assert_eq!(
+        supertype("Integer", "{a: 1, b: String}[K]", &scope),
+        SupertypeResult::Unrelated(NoSupertypeDiagnostics)
+    );
+    // `C` may have a field `b` of any type.
+    for parent in ["Integer", "Unit"] {
+        assert_ne!(supertype(parent, "C['b']", &scope), SupertypeResult::Supertype, "{parent}");
+    }
+    assert_ne!(supertype("C['a']", "1", &scope), SupertypeResult::Supertype);
+}
