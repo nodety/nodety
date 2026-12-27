@@ -898,7 +898,9 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
     if child.clone().into_scoped().contains_uninferred(child_scope) {
         return Err(Unknown);
     }
-    if is_same_written_type(parent, child, parent_scope, child_scope) {
+    // An intersection or index is compared by its parts below.
+    let by_parts = matches!(child, TypeExpr::Intersection(..) | TypeExpr::Index { .. });
+    if !by_parts && is_same_written_type(parent, child, parent_scope, child_scope) {
         return Ok(());
     }
     // The parent goes first: an arm or what it computes to may be the same type as the child.
