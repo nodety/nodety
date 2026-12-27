@@ -207,3 +207,15 @@ fn test_validate_generic_closure_with_edges() {
     let errors = engine.validate(&engine.infer(&InferenceConfig::default()));
     assert!(errors.is_empty());
 }
+
+/// The cycle is in the source of a mapped type, or in a signature within it.
+#[test]
+fn test_add_node_with_cyclic_bound_in_a_mapped_type() {
+    for signature in [
+        "(<T extends {[K in keyof (T extends Unit ? T : Integer)]: K}>() -> ()) -> ()",
+        "({[K in keyof ((<A extends A>(A) -> (A)) extends (<A extends A>(A) -> (A)) ? Any : Any)]: Any}) -> ()",
+    ] {
+        let signature: NodeSignature<DemoType> = signature.parse().unwrap();
+        assert!(Nodety::new().add_node(signature).is_err());
+    }
+}
