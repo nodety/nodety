@@ -962,6 +962,15 @@ fn test_generic_signatures_are_supertypes_of_themselves() {
         assert_eq!(parent.supertype_of_naive(&child), SupertypeResult::Supertype, "{signature}");
     }
 
+    // Behind an inferred parameter and a scope portal.
+    let signature = expr("<P extends {a: Any}>(P) -> (P['a'])");
+    let scope: Scope<DemoType> = "<T>".parse().unwrap();
+    scope.infer(&"T".into(), signature.clone(), ScopePointer::new_root()).unwrap();
+    let scope = ScopePointer::new(scope);
+    assert_eq!(signature.supertype_of(&expr("T"), &scope, &scope), SupertypeResult::Supertype);
+    let portal = TypeExpr::scope_portal(signature.clone(), ScopePointer::new_root());
+    assert_eq!(signature.supertype_of(&portal, &scope, &scope), SupertypeResult::Supertype);
+
     // `T` can be another parameter in another scope.
     let signature = expr("<P>(P) -> (P | T)");
     let scope = || ScopePointer::new("<T>".parse().unwrap());
@@ -977,11 +986,11 @@ fn test_missing_field_with_a_deeply_nested_type() {
         inner: DemoType::Record,
         parameters: [(field.to_string(), t.clone())].into(),
     };
-    let nested = (0..12).fold(expr("Integer"), |t, _| record("k", &t).union_with(record("l", &t)));
+    let nested = (0..34).fold(expr("Integer"), |t, _| record("k", &t).union_with(record("l", &expr("Integer"))));
     let start = Instant::now();
     assert!(nested.supertype_of_naive(&nested).is_supertype());
-    // About 10 ms in debug, 2 s when every record was normalized.
-    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+    // Less than a ms in debug, over a minute when every record was normalized.
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
 
 #[test]
