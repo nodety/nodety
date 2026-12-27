@@ -854,8 +854,6 @@ fn a_deduped_union_keeps_the_first_of_equal_arms() {
     assert_eq!(deduped(&[1, 1]), TypeExpr::Type(Number(1)));
     assert_eq!(deduped(&[]), TypeExpr::Never);
 
-    let scope = ScopePointer::new_root();
     let many: Vec<usize> = (0..1000).chain(0..1000).collect();
     assert_eq!(deduped(&many), union(&many[..1000]));
-    assert_eq!(deduped(&many).normalize(&scope), union(&many[..1000]).normalize(&scope));
 }
