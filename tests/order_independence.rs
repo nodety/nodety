@@ -1,6 +1,8 @@
-//! Inference gives the same result for every order in which the nodes were added.
-use crate::common::sig_u;
+//! Inference gives the same result for every order in which the edges were added, and in most graphs also for every order
+//! of the nodes.
+use crate::common::{expr, graph, sig_u};
 use nodety::{Edge, Node, Nodety, demo_type::DemoType, inference::InferenceConfig};
+use petgraph::graph::NodeIndex;
 use proptest::prelude::*;
 
 mod common;
@@ -99,6 +101,39 @@ fn a_chain_through_a_generic_node_infers_the_same_in_every_order() {
     let edges = [(0, 1, 0), (1, 2, 0), (4, 5, 0), (2, 3, 0)];
     let (_, errors) = assert_order_independent(&nodes, &edges);
     assert_eq!(errors, 0);
+}
+
+/// A node with inputs from a generic and a closed output, and what flows into the generic one.
+const JOIN: [NodeSpec; 5] = [
+    ("() -> (String)", None),
+    ("<U>(U) -> (U)", None),
+    ("() -> (Integer)", None),
+    ("(Integer) -> (Integer)", None),
+    ("<T>(T, T) -> (T)", None),
+];
+
+/// `T` is `Integer | String` in the order of the inputs, not of the edges.
+#[test]
+fn a_union_of_several_inputs_infers_the_same_for_every_order_of_the_edges() {
+    for edges in [vec![(0, 1, 0, 0), (0, 1, 1, 1)], vec![(0, 1, 1, 1), (0, 1, 0, 0)]] {
+        let nodety = graph(vec![sig_u("() -> (Integer, String)"), sig_u("<T>(T, T) -> ()")], edges);
+        let scopes = nodety.infer(&InferenceConfig::default());
+        assert_eq!(expr("T").normalize(&scopes[&NodeIndex::new(1)]), expr("Integer | String"));
+    }
+}
+
+/// A closed type divides a graph: what comes before it has no influence on what comes after it. Here the `(Integer) ->
+/// (Integer)` and all before it is replaced by a source of `Integer`.
+#[test]
+fn a_part_of_a_graph_infers_the_same_as_the_whole() {
+    let part: [NodeSpec; 4] =
+        [("<U>(U) -> (U)", None), ("<T>(T, T) -> (T)", None), ("() -> (Integer)", None), ("() -> (String)", None)];
+    let (whole, _) = infer_in_order(&JOIN, &[(3, 4, 0), (0, 1, 0), (1, 4, 1), (2, 3, 0)], &[0, 1, 2, 3, 4]);
+    let (part, _) = infer_in_order(&part, &[(2, 1, 0), (3, 0, 0), (0, 1, 1)], &[0, 1, 2, 3]);
+    let without_node = |inferred: Vec<String>| -> Vec<String> {
+        inferred.into_iter().map(|value| value.split_once('.').unwrap().1.to_string()).collect()
+    };
+    assert_eq!(without_node(part), without_node(whole));
 }
 
 proptest! {

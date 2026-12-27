@@ -3,7 +3,9 @@ use nodety::{
     NodeSignature, Type,
     demo_type::{DemoType, SIUnit},
     scope::{LocalParamID, Scope, ScopePointer, type_parameter::TypeParameter},
-    type_expr::{NoRef, ParamRef, ScopedTypeExpr, ScopedTypeRef, TypeExpr, subtyping::SupertypeResult},
+    type_expr::{
+        NoRef, ParamRef, ScopedTypeExpr, ScopedTypeRef, TypeExpr, subtyping::SupertypeResult, traversal::Variance,
+    },
 };
 use std::str::FromStr;
 
@@ -159,7 +161,7 @@ fn test_infer_from() {
     let source = expr("<#0>(#0) -> (#0)");
     let target = expr("<#1>(#1) -> (#1)");
 
-    let (_, inferred_scope) = target.build_inferred_child_scope(&source, &scope, &scope);
+    let (_, inferred_scope) = target.build_inferred_child_scope(&source, &scope, &scope, Variance::Covariant);
 
     let (inferred, _inferred_scope) = inferred_scope.lookup_inferred(&LocalParamID(1)).unwrap();
 
@@ -819,4 +821,152 @@ fn keyof_uses_exact_keys_once_parameter_is_inferred() {
     let keys = expr("keyof #0");
     assert!(keys.supertype_of(&expr("'extra'"), &scope, &scope).is_supertype());
     assert!(matches!(keys.supertype_of(&expr("'missing'"), &scope, &scope), SupertypeResult::Unrelated(_)));
+}
+
+/// The parameters of a generic child are inferred from the parent it flows into, also where the child's inputs are
+/// wider than the parent's.
+#[test]
+fn a_generic_closure_with_a_wider_input_is_a_subtype() {
+    let parent = expr("({index: 1, row: Array<{time: Integer | Unit}>}) -> (Integer)");
+    let child = expr("<C extends {time: Comparable | Unit}>({index: Integer, row: Array<C>}) -> (Integer)");
+    let scope = ScopePointer::new_root();
+    assert!(parent.supertype_of(&child, &scope, &scope).is_supertype());
+}
+
+/// Intersections and mapped types put their fields behind scope portals, and a field can be computed.
+#[test]
+fn test_computed_optional_record_fields() {
+    let computed_parents = [
+        "{a: Integer | Unit} & {b: Integer}",
+        "{[K in keyof {a: Integer, b: Integer}]: K extends 'a' ? (Integer | Unit) : Integer}",
+        "{a: {x: Integer | Unit}['x'], b: Integer}",
+    ];
+    for parent in computed_parents {
+        let parent = expr(parent);
+        assert_eq!(parent.supertype_of_naive(&expr("{b: 1}")), SupertypeResult::Supertype, "{parent:?}");
+        assert!(!parent.supertype_of_naive(&expr("{a: 1}")).is_supertype(), "{parent:?}");
+    }
+}
+
+#[test]
+fn test_optional_arm_next_to_any_and_an_uninferred_parameter() {
+    let parent = expr("{a: Any | Unit}");
+    assert_eq!(parent.supertype_of_naive(&expr("{}")), SupertypeResult::Supertype);
+
+    let field_scope = ScopePointer::new("<T>".parse().unwrap());
+    let field = TypeExpr::scope_portal(expr("T | Unit"), field_scope);
+    let parent = TypeExpr::Constructor { inner: DemoType::Record, parameters: [("a".into(), field)].into() };
+    assert_eq!(parent.supertype_of_naive(&expr("{}")), SupertypeResult::Supertype);
+}
+
+/// The source of the mapped type can't be evaluated without knowing `T`.
+#[test]
+fn test_parameters_in_the_source_of_a_mapped_type_are_found() {
+    let mapped = expr("{[K in keyof (T extends Unit ? {a: Unit} : {b: Unit})]: K}");
+    assert!(mapped.contains_type_param());
+    assert!(mapped.references_external_type_param());
+    assert!(mapped.contains_specific_type_param(&"T".into()));
+    assert!(!mapped.contains_specific_type_param(&"K".into()));
+    assert_eq!(mapped.collect_references_type_params(), ["T".into()].into());
+
+    assert!(!expr("{[K in keyof {a: Unit}]: K}").contains_type_param());
+    assert!(!expr("<T>(T) -> ({[K in keyof T]: T})").references_external_type_param());
+}
+
+/// An intersection accepts what both of its sides accept, also where only one side is a constructor, where a side is a
+/// union of signatures and where both sides have the same signature.
+#[test]
+fn test_intersection_of_related_types_is_the_narrower_one() {
+    let cases = [
+        ("{a: Integer} & Countable", "{a: 1}"),
+        ("Countable & {a: Integer}", "{a: 1}"),
+        ("{x: Countable} & {x: {a: Integer}, y: Unit}", "{x: {a: 1}, y: Unit}"),
+        ("{f: (Integer) -> ()} & {f: (Integer) -> (), b: Integer}", "{f: (Integer) -> (), b: 1}"),
+        ("{f: (1) -> ()} & {f: (Integer) -> (), b: Integer}", "{f: (Integer) -> (), b: 1}"),
+        ("(((Integer) -> ()) | String) & (((Integer) -> ()) | Unit)", "(Integer) -> ()"),
+    ];
+    for (parent, child) in cases {
+        let (parent, child) = (expr(parent), expr(child));
+        assert_eq!(parent.supertype_of_naive(&child), SupertypeResult::Supertype, "{parent:?}");
+    }
+
+    assert_eq!(expr("{f: (1) -> ()} & {f: (Integer) -> ()}").normalize_naive(), expr("{f: (Integer) -> ()}"));
+    let unrelated = expr("{f: () -> (Integer)} & {f: () -> (String), b: Unit}").normalize_naive();
+    assert_eq!(unrelated, expr("{f: Never, b: Unit}"));
+}
+
+/// `P` is no parameter to infer, but isn't known either: the conditional may still take the branch with `T`.
+#[test]
+fn test_contains_uninferred_next_to_the_parameters_of_a_signature() {
+    let scope = ScopePointer::new("<T>".parse().unwrap());
+    for (signature, contains_uninferred) in [
+        ("<P>(P) -> ({[K in keyof {a: Unit}]: P extends 'a' ? T : Unit})", true),
+        ("<P extends T>(P) -> ()", true),
+        ("<P>(P) -> ({[K in keyof {a: Unit}]: P})", false),
+        ("<P>(P) -> ({[K in keyof P]: K})", false),
+        ("<P, Q extends P>(P) -> (<P>(P) -> (Q))", false),
+    ] {
+        assert_eq!(expr(signature).contains_uninferred(&scope), contains_uninferred, "{signature}");
+    }
+}
+
+/// The types in supertype diagnostics have erased references. A parameter in them is still one.
+#[test]
+fn test_parameter_with_erased_scope_is_a_parameter() {
+    let erased = expr("Array<T>").into_erased_scope_refs();
+    assert_eq!(erased.try_into_unscoped(), Ok(expr_u("Array<T>")));
+    assert_eq!(expr("T").into_erased_scope_refs().as_param(), Some(&ParamRef::inferring("T")));
+}
+
+/// A type that can't be evaluated until its parameters are inferred is still a supertype of itself.
+#[test]
+fn test_unevaluated_types_are_supertypes_of_themselves() {
+    for signature in [
+        "<P extends {a: Any}>(P) -> (P['a'])",
+        "<P extends {}, Q extends keyof P>(P, Q) -> (P[Q])",
+        "<P>(P) -> (P | Unit)",
+        "<P>(P) -> (P extends Unit ? Integer : P)",
+        "<P extends {}>(P) -> (P & {a: Integer})",
+        "<P extends {}>(P) -> ({[K in keyof P]: Array<K>})",
+        "<P>(P) -> (P + 1)",
+    ] {
+        let signature = expr(signature);
+        assert_eq!(signature.supertype_of_naive(&signature), SupertypeResult::Supertype, "{signature:?}");
+    }
+
+    let scope = ScopePointer::new("<T, U>".parse().unwrap());
+    let supertype_of = |parent: &str, child: &str| expr(parent).supertype_of(&expr(child), &scope, &scope);
+    assert_eq!(supertype_of("(T['a']) | Unit", "T['a']"), SupertypeResult::Supertype);
+    assert_eq!(supertype_of("T | Unit", "T"), SupertypeResult::Supertype);
+    assert_eq!(supertype_of("T['a']", "T['b']"), SupertypeResult::Unknown);
+    assert_eq!(supertype_of("T['a']", "U['a']"), SupertypeResult::Unknown);
+    let other_scope = ScopePointer::new("<T>".parse().unwrap());
+    assert_eq!(expr("T['a']").supertype_of(&expr("T['a']"), &scope, &other_scope), SupertypeResult::Unknown);
+}
+
+/// One level per arm overflowed the stack.
+#[test]
+fn test_a_union_of_many_arms_is_shallow() {
+    fn depth(expr: &ScopedTypeExpr<DemoType>) -> usize {
+        match expr {
+            TypeExpr::Union(a, b) => 1 + depth(a).max(depth(b)),
+            _ => 0,
+        }
+    }
+
+    let arms = || (0..1000).map(|i| ScopedTypeExpr::Type(DemoType::IntegerLiteral(i)));
+    let union = TypeExpr::from_unions(arms());
+    assert_eq!(depth(&union), 10);
+    let mut in_order = Vec::new();
+    union.traverse_union_non_context_sensitive(&mut |arm| in_order.push(arm.clone()));
+    assert_eq!(in_order, arms().collect::<Vec<_>>());
+
+    let notation = (0..1000).map(|i| i.to_string()).collect::<Vec<_>>().join(" | ");
+    assert_eq!(expr(&notation), union);
+    assert!(expr("Integer").supertype_of_naive(&union).is_supertype());
+    assert!(!expr("String").supertype_of_naive(&union).is_supertype());
+
+    let fields = (0..1000).map(|i| (format!("f{i}"), ScopedTypeExpr::Any)).collect();
+    let record = TypeExpr::Constructor { inner: DemoType::Record, parameters: fields };
+    assert!(depth(&TypeExpr::KeyOf(Box::new(record)).normalize_naive()) <= 10);
 }

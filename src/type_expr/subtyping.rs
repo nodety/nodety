@@ -3,10 +3,10 @@ use crate::{
     r#type::Type,
     type_expr::{
         AsScopedRef, ErasedScopedTypeRef, NoRef, ParamRef, RigidTypeExpr, ScopedRefView, ScopedTypeExpr, ScopedTypeRef,
-        TypeExpr,
+        TypeExpr, traversal::Variance,
     },
 };
-use std::fmt::Debug;
+use std::{borrow::Cow, fmt::Debug};
 
 #[cfg(feature = "json-schema")]
 use schemars::JsonSchema;
@@ -294,10 +294,48 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         parent_scope: &ScopePointer<T>,
         child_scope: &ScopePointer<T>,
     ) -> Result<(), NoSupertypeReason<D>> {
+        let result = self.supertype_of_evaluated(child, parent_scope, child_scope);
+        if matches!(result, Err(NoSupertypeReason::Unknown)) && self.has_arm(child, parent_scope, child_scope) {
+            return Ok(());
+        }
+        result
+    }
+
+    /// Whether `other` is `self` or an arm of it, going by what they normalize to. That is a supertype also as long as
+    /// they can't be evaluated: `T['a'] | Unit` of `T['a']`, whatever `T` is.
+    fn has_arm<R2: AsScopedRef<T>>(
+        &self,
+        other: &TypeExpr<T, R2>,
+        scope: &ScopePointer<T>,
+        other_scope: &ScopePointer<T>,
+    ) -> bool {
+        let other = other.normalize(other_scope);
+        // The same reference means the same parameter only in the same scope.
+        if scope != other_scope && other.references_external_type_param() {
+            return false;
+        }
+        let normalized = self.normalize(scope);
+        let mut has_arm = normalized == other;
+        normalized.traverse_union_non_context_sensitive(&mut |arm| has_arm |= *arm == other);
+        has_arm
+    }
+
+    /// [Self::supertype_of_impl], where a type that can't be evaluated yet is [NoSupertypeReason::Unknown].
+    fn supertype_of_evaluated<D: SupertypeDiagnostics<T>, R2: AsScopedRef<T>>(
+        &self,
+        child: &TypeExpr<T, R2>,
+        parent_scope: &ScopePointer<T>,
+        child_scope: &ScopePointer<T>,
+    ) -> Result<(), NoSupertypeReason<D>> {
         use NoSupertypeReason::*;
         let (parent, parent_scope) = self.build_uninferred_child_scope(parent_scope);
-        // Use the parent to infer the child's types.
-        let (child, child_scope) = child.build_inferred_child_scope(parent.as_ref(), child_scope, &parent_scope);
+        // Use the parent to infer the child's types, once the parent is resolved to a signature: resolving it later opens
+        // its own parameters again, in a scope the child wasn't inferred from.
+        let (child, child_scope) = if matches!(parent.as_ref(), TypeExpr::NodeSignature(_)) {
+            child.build_inferred_child_scope(parent.as_ref(), child_scope, &parent_scope, Variance::Contravariant)
+        } else {
+            (Cow::Borrowed(child), ScopePointer::clone(child_scope))
+        };
 
         if let Some(parent_form) = parent.rigid_parent_form(&parent_scope) {
             return rigid_supertype_of::<T, D, R, R2>(&parent_form, parent.as_ref(), child.as_ref(), &child_scope);
@@ -457,14 +495,13 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 
             // At least one of the parents must be a supertype of child.
             (parent @ TypeExpr::Union(parent_a, parent_b), child) => {
-                match (
-                    parent_a.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope),
-                    parent_b.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope),
-                ) {
-                    (Ok(()), _) => Ok(()),
+                let Err(reason_a) = parent_a.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope) else {
+                    return Ok(());
+                };
+                match (reason_a, parent_b.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope)) {
                     (_, Ok(())) => Ok(()),
-                    (Err(Unknown), _) | (_, Err(Unknown)) => Err(Unknown),
-                    (Err(Unrelated(e)), _) => Err(Unrelated(e.add_layer(parent, child, None))),
+                    (Unknown, _) | (_, Err(Unknown)) => Err(Unknown),
+                    (Unrelated(e), _) => Err(Unrelated(e.add_layer(parent, child, None))),
                 }
             }
 
@@ -557,11 +594,6 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                         break;
                     };
                     let Some(child_arg) = child_ports.get_port_type(i) else {
-                        // if i >= parent_ports.ports.len() {
-                        //     // Child has no vargs but parent has and this is one of them
-                        //     // This is fine
-                        //     return Ok(())
-                        // }
                         return Err(Unrelated(D::new(parent, child, Some(NoSupertypeLayerReason::PortTypesArity))));
                     };
                     parent_arg.supertype_of_impl::<D, R2>(child_arg, &parent_scope, &child_scope).map_err(|e| {
@@ -656,6 +688,9 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             is_optional |= match traversal_expr.normalize(traversal_scope) {
                 TypeExpr::Type(t) => t.optional_in_constructor(),
                 TypeExpr::Any => T::any_optional_in_constructor(),
+                // A computed type or a scope portal can turn out to be a union.
+                union @ TypeExpr::Union(..) => union.is_optional_in_constructor(traversal_scope),
+                TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr, scope }) => expr.is_optional_in_constructor(&scope),
                 _ => false,
             };
         });
@@ -669,8 +704,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         match reference.view() {
             ScopedRefView::ScopedExpr { expr, scope } => expr.keyof_structural_bound(scope),
             ScopedRefView::Param(param) => {
-                if let Some((inferred, inferred_scope)) = scope.lookup_inferred(&param.param_id) {
-                    return inferred.keyof_structural_bound(&inferred_scope);
+                if let Some((inferred, inferred_scope)) = scope.lookup_inferred_ref(&param.param_id) {
+                    return inferred.keyof_structural_bound(inferred_scope);
                 }
                 let (bound, bound_scope) = scope.lookup_bound(&param.param_id)?;
                 match bound.as_ref() {
@@ -712,14 +747,14 @@ fn both_params_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsScopedRef
         return Ok(());
     }
 
-    match (parent_registered.inferred(), child_registered.inferred()) {
+    match (parent_registered.inferred_ref(), child_registered.inferred_ref()) {
         (Some((parent_inferred, parent_inferred_scope)), Some((child_inferred, child_inferred_scope))) => {
-            parent_inferred.supertype_of_impl(&child_inferred, &parent_inferred_scope, &child_inferred_scope)
+            parent_inferred.supertype_of_impl(child_inferred, parent_inferred_scope, child_inferred_scope)
         }
         (Some((parent_inferred, parent_inferred_scope)), None) => {
             let (child_boundary, child_boundary_scope) = child_registered.get_boundary(child_param_scope);
             if parent_inferred
-                .supertype_of(child_boundary.as_ref(), &parent_inferred_scope, &child_boundary_scope)
+                .supertype_of(child_boundary.as_ref(), parent_inferred_scope, &child_boundary_scope)
                 .is_supertype()
             {
                 // if the child boundary is not yet inferred it could still be a subtype if its
@@ -727,10 +762,10 @@ fn both_params_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsScopedRef
                 // Unknown because the result might still change when the child is inferred.
                 return Ok(());
             }
-            parent_inferred.supertype_of_impl::<D, Rc>(child, &parent_inferred_scope, child_scope)
+            parent_inferred.supertype_of_impl::<D, Rc>(child, parent_inferred_scope, child_scope)
         }
         (None, Some((child_inferred, child_inferred_scope))) => {
-            parent.supertype_of_impl::<D, ScopedTypeRef<T>>(&child_inferred, parent_scope, &child_inferred_scope)
+            parent.supertype_of_impl::<D, ScopedTypeRef<T>>(child_inferred, parent_scope, child_inferred_scope)
         }
         (None, None) => Err(Unknown),
     }
@@ -749,9 +784,9 @@ fn parent_param_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsScopedRe
     let Some((parent_registered, _parent_param_scope)) = parent_scope.lookup(&parent_param.param_id) else {
         return Err(Unrelated(D::new(parent, child, Some(NoSupertypeLayerReason::UnknownTypeParam))));
     };
-    if let Some((parent_inferred, parent_inferred_scope)) = parent_registered.inferred() {
+    if let Some((parent_inferred, parent_inferred_scope)) = parent_registered.inferred_ref() {
         parent_inferred
-            .supertype_of_impl::<D, Rc>(child, &parent_inferred_scope, child_scope)
+            .supertype_of_impl::<D, Rc>(child, parent_inferred_scope, child_scope)
             .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, child, None)))
     } else {
         Err(Unknown)
@@ -778,9 +813,9 @@ fn child_param_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsScopedRef
         return Ok(());
     }
 
-    if let Some((child_inferred, child_inferred_scope)) = child_registered.inferred() {
+    if let Some((child_inferred, child_inferred_scope)) = child_registered.inferred_ref() {
         parent
-            .supertype_of_impl::<D, ScopedTypeRef<T>>(&child_inferred, parent_scope, &child_inferred_scope)
+            .supertype_of_impl::<D, ScopedTypeRef<T>>(child_inferred, parent_scope, child_inferred_scope)
             .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, child, None)))
     } else {
         let (child_boundary, child_boundary_scope) = child_registered.get_boundary(child_param_scope);
@@ -831,8 +866,8 @@ fn rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsScopedRef<T>, R
         TypeExpr::Ref(r) => match r.view() {
             ScopedRefView::ScopedExpr { expr, scope } => return rigid_supertype_of(parent_form, parent, expr, scope),
             ScopedRefView::Param(param) => {
-                if let Some((inferred, inferred_scope)) = child_scope.lookup_inferred(&param.param_id) {
-                    return rigid_supertype_of(parent_form, parent, &inferred, &inferred_scope);
+                if let Some((inferred, inferred_scope)) = child_scope.lookup_inferred_ref(&param.param_id) {
+                    return rigid_supertype_of(parent_form, parent, inferred, inferred_scope);
                 }
             }
         },

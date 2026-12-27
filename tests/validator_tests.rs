@@ -236,6 +236,16 @@ fn test_runtime_panicked() {
     assert_eq!(errors, []);
 }
 
+/// An edge to a port the node doesn't have is ignored. It doesn't make the ports before it required.
+///  |Integer| ----- |Integer|
+///  |Integer| ----- (port 2)
+#[test]
+fn test_validate_edge_past_the_last_input() {
+    let engine = graph(vec![sig_u("() -> (Integer)"), sig_u("(Integer) -> ()")], vec![(0, 1, 0, 0), (0, 1, 0, 2)]);
+    let errors = engine.validate(&engine.infer(&InferenceConfig::default()));
+    assert_eq!(errors, []);
+}
+
 #[test]
 fn test_validate_multiple_edges_on_one_input() {
     let mut nodety = Nodety::<DemoType>::new();
@@ -280,6 +290,23 @@ fn test_inference_and_validation_cyclic_graph() {
     assert_eq!(expr("Integer"), inferred_t_b, "T in cycle node B should infer to Integer");
 }
 
+/// The type of a cycle that no node before it feeds comes from a node within it, and flows on to the nodes after it.
+///              <A>                <B>            <C>
+///  +--------- |A = Integer  A| - |B    B| ----- |C   |
+///  +------------------------------------+
+#[test]
+fn test_inference_of_a_cycle_without_a_source_before_it() {
+    let engine = graph(
+        vec![sig_u("<A>(A, A = Integer) -> (A)"), sig_u("<B>(B) -> (B)"), sig_u("<C>(C) -> ()")],
+        vec![(0, 1, 0, 0), (1, 0, 0, 0), (1, 2, 0, 0)],
+    );
+    let scopes = engine.infer(&InferenceConfig::default());
+    assert_eq!(engine.validate(&scopes), []);
+    for (node_idx, param) in ["A", "B", "C"].into_iter().enumerate() {
+        assert_eq!(expr(param).normalize(&scopes[&NodeIndex::new(node_idx)]), expr("Integer"), "{param}");
+    }
+}
+
 #[test]
 fn default_key_can_use_a_generic_records_guaranteed_field() {
     use nodety::Node;
@@ -321,6 +348,23 @@ fn test_optional_into_ordering_comparison_exceeds_bound() {
     let outer = d.layers().last().unwrap();
     assert_eq!(outer.parent, expr("Comparable | String").into_erased_scope_refs());
     assert_eq!(outer.child, expr("Unit").into_erased_scope_refs());
+}
+
+/// A union with an arm outside of the bound exceeds it, however it is nested and also if another arm isn't inferred yet.
+#[test]
+fn test_a_union_with_an_arm_outside_of_the_bound_exceeds_it() {
+    for source in [
+        "() -> ((Integer | String) | Unit)",
+        "() -> (Integer | (String | Unit))",
+        "<U extends Integer>() -> (U | Unit)",
+    ] {
+        let engine = graph(vec![sig_u(source), sig_u("<T extends Integer | String>(T) -> ()")], vec![(0, 1, 0, 0)]);
+        let errors = engine.validate(&engine.infer(&InferenceConfig::default()));
+        let [ValidationError { kind: ValidationErrorKind::TypeParameterBoundsExceeded(_), .. }] = errors.as_slice()
+        else {
+            panic!("{source}: {errors:?}");
+        };
+    }
 }
 
 /// A parameter without a flow to infer it from stays insufficiently inferred, also when it has a bound.

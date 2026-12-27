@@ -72,8 +72,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 //
                 // C will get inferred using the (bound of T)['abc'] Even when T is not yet inferred.
                 ScopedRefView::Param(param) => {
-                    let (inferred, scope) = own_scope.lookup_inferred(&param.param_id)?;
-                    inferred.index(index_type, &scope, index_scope)
+                    let (inferred, scope) = own_scope.lookup_inferred_ref(&param.param_id)?;
+                    inferred.index(index_type, scope, index_scope)
                 }
                 ScopedRefView::ScopedExpr { expr, scope: portal } => expr.index(index_type, portal, index_scope),
             },
@@ -90,11 +90,13 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 keys.index(index_type, &keys_scope, index_scope)
             }
             Self::Mapped(mapped) => mapped.evaluate(own_scope)?.index(index_type, own_scope, index_scope),
+            Self::Conditional(conditional) => {
+                conditional.distribute(own_scope)?.index(index_type, own_scope, index_scope)
+            }
 
             // These can't be indexed.
             Self::NodeSignature(_) => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
             Self::PortTypes(_) => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
-            Self::Conditional { .. } => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
             Self::Any => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
             Self::Never => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
         }

@@ -3,7 +3,7 @@ use crate::{
     r#type::Type,
     type_expr::{AsScopedRef, ParamRef, ScopedTypeExpr, ScopedTypeRef, TypeExpr, TypeRef},
 };
-use std::{borrow::Cow, collections::BTreeSet};
+use std::{borrow::Cow, collections::BTreeSet, iter};
 
 #[cfg(feature = "json-schema")]
 use schemars::JsonSchema;
@@ -44,11 +44,18 @@ impl<T: Type, R: TypeRef> Conditional<T, R> {
     where
         F: FnMut(R) -> Result<RO, E>,
     {
+        self.try_map_refs_mut(&mut mapper)
+    }
+
+    pub(crate) fn try_map_refs_mut<RO: TypeRef, E, F>(self, mapper: &mut F) -> Result<Conditional<T, RO>, E>
+    where
+        F: FnMut(R) -> Result<RO, E>,
+    {
         Ok(Conditional {
-            t_test: self.t_test.try_map_refs_mut(&mut mapper)?,
-            t_test_bound: self.t_test_bound.try_map_refs_mut(&mut mapper)?,
-            t_then: self.t_then.try_map_refs_mut(&mut mapper)?,
-            t_else: self.t_else.try_map_refs_mut(&mut mapper)?,
+            t_test: self.t_test.try_map_refs_mut(mapper)?,
+            t_test_bound: self.t_test_bound.try_map_refs_mut(mapper)?,
+            t_then: self.t_then.try_map_refs_mut(mapper)?,
+            t_else: self.t_else.try_map_refs_mut(mapper)?,
             infer: self.infer,
         })
     }
@@ -106,14 +113,8 @@ impl<T: Type, R: AsScopedRef<T>> Conditional<T, R> {
             };
         }
         let scoped_self = self.clone().into_scoped();
-        let mut current = TypeExpr::Conditional(Box::new(first_dist.into_conditional(&scoped_self)));
-        for distribution in remaining_dist {
-            current = TypeExpr::Union(
-                Box::new(current),
-                Box::new(TypeExpr::Conditional(Box::new(distribution.into_conditional(&scoped_self)))),
-            );
-        }
-        Some(current)
+        let distributions = iter::once(first_dist).chain(remaining_dist);
+        Some(TypeExpr::from_unions(distributions.map(|dist| dist.into_conditional(&scoped_self).into())))
     }
 
     /// Always returns at least one distribution.
@@ -129,7 +130,6 @@ impl<T: Type, R: AsScopedRef<T>> Conditional<T, R> {
             if let Some(&ParamRef { param_id: param, .. }) = self.t_test.as_param() {
                 inferred_scope.define(param, TypeParameter::default());
                 let _ = inferred_scope.infer(&param, union_expr_scoped.clone(), ScopePointer::clone(union_expr_scope));
-                // println!("inferred {param:?}={union_expr:?}");
                 distributions.push(ConditionalDistribution {
                     new_t_test: Cow::Owned(union_expr_scoped),
                     new_t_test_scope: ScopePointer::clone(union_expr_scope),
@@ -138,8 +138,8 @@ impl<T: Type, R: AsScopedRef<T>> Conditional<T, R> {
             } else {
                 distributions.push(ConditionalDistribution {
                     new_t_test: Cow::Owned(union_expr_scoped),
-                    new_t_test_scope: ScopePointer::clone(scope),
-                    new_then_else_scope: ScopePointer::clone(union_expr_scope),
+                    new_t_test_scope: ScopePointer::clone(union_expr_scope),
+                    new_then_else_scope: ScopePointer::clone(scope),
                 });
             };
         });
@@ -147,42 +147,3 @@ impl<T: Type, R: AsScopedRef<T>> Conditional<T, R> {
         (distributions.pop().expect("Unions was expected to be at least one long"), distributions)
     }
 }
-
-// fn infer_param<T: Type>(
-//     t_test: &ScopedTypeExpr<T>,
-//     t_test_bound: &ScopedTypeExpr<T>,
-//     scope: &ScopePointer<T>, // The scope for source and target
-//     param: GlobalParameter<T>,
-// ) -> TypeExpr<T, ScopedTypeRef<T>> {
-//     source.collect_candidates(source, &param, Variance::Covariant, scope, scope, false)
-// }
-
-// #[cfg(test)]
-// mod tests {
-//     use super::*;
-
-//     #[test]
-//     pub fn test_build_conditional_distributions() {
-//         let mut scope = Scope::new_root();
-//         scope.define(LocalParamID(0), TypeParameter::default());
-//         scope.infer(&LocalParamID(0), expr("String|Unit"), ScopePointer::new_root());
-
-//         let scope = ScopePointer::new(scope);
-//         let t_test = Box::new(expr("#0"));
-//         let distributions = build_conditional_distributions(&t_test, &true, &scope);
-
-//         assert!(distributions.len() == 2);
-//         assert_eq!(distributions[0].new_t_test.as_ref().clone(), expr("String"));
-//         assert_eq!(distributions[1].new_t_test.as_ref().clone(), expr("Unit"));
-
-//         // Check that in each of the distributions #0 is inferred as the narrowed type.
-//         assert_eq!(
-//             expr("String"),
-//             distributions[0].new_then_else_scope.lookup(&LocalParamID(0)).unwrap().1.inferred.clone().unwrap().0
-//         );
-//         assert_eq!(
-//             expr("Unit"),
-//             distributions[1].new_then_else_scope.lookup(&LocalParamID(0)).unwrap().1.inferred.clone().unwrap().0
-//         );
-//     }
-// }

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 19a8ef1e481e8311d63a50fb4c764baf2fd38f79ac377ea1a5bc9d126bc8c69f # shrinks to expr = NodeSignature(NodeSignature { parameters: TypeParameters({LocalParamID(1): TypeParameter { bound: None, default: Some(Never), rigid: true }, LocalParamID(8): TypeParameter { bound: None, default: None, rigid: false }}), inputs: PortTypes(PortTypes { ports: [Ref(ParamRef { param_id: LocalParamID(8), infer: true })], varg: None }), outputs: PortTypes(PortTypes { ports: [Type(Float)], varg: None }), default_input_types: {3: Never}, effects: Any, handles: Never })

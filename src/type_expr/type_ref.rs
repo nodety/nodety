@@ -171,7 +171,10 @@ impl TypeRef for NoRef {
 
 impl<T: Type> TypeRef for ErasedScopedTypeRef<T> {
     fn as_param_ref(&self) -> Option<&ParamRef> {
-        None
+        match self {
+            Self::Param(param) => Some(param),
+            Self::ScopedExpr { .. } => None,
+        }
     }
 }
 

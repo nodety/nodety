@@ -1,4 +1,4 @@
-use crate::common::{expr, sig, sig_u};
+use crate::common::{expr, expr_u, sig, sig_u};
 use assert_matches::assert_matches;
 use maplit::btreemap;
 use nodety::demo_type::{DemoType, SIUnit};
@@ -404,4 +404,46 @@ fn test_type_parameters_from_str_display_roundtrip() {
 
     let empty: TypeParameters<DemoType, ParamRef> = "<>".parse().unwrap();
     assert_eq!(empty.to_string(), "<>");
+}
+
+/// Every level used to parse its content 6 times (12 times for brackets), so this never finished.
+#[test]
+fn test_deeply_nested_types_parse() {
+    let nested = |open: &str, close: &str| format!("{}Integer{}", open.repeat(20), close.repeat(20));
+    for notation in [nested("{a: ", "}"), nested("Array<", ">"), nested("(", ") -> ()")] {
+        assert_eq!(notation, expr_u(&notation).to_string());
+    }
+    assert_eq!(expr_u("Integer"), expr_u(&nested("(", ")")));
+    // Also where the nesting ends in an error.
+    assert!(TypeExpr::<DemoType>::from_str(&nested("(", "|)")).is_err());
+}
+
+/// Ids are `u32`s.
+#[test]
+fn test_numeric_parameter_id_out_of_range_is_an_error() {
+    assert_eq!(expr_u("#4294967295"), TypeExpr::param(LocalParamID(u32::MAX)));
+    assert!(TypeExpr::<DemoType>::from_str("#4294967296").is_err());
+    assert!(NodeSignature::<DemoType>::from_str("<#4294967296>() -> ()").is_err());
+}
+
+/// A conditional binds looser than the other expressions, so its parts need no brackets.
+#[test]
+fn test_parts_of_a_conditional() {
+    for (notation, in_brackets) in [
+        ("K extends 'a' ? Boolean : T[K]", "K extends 'a' ? Boolean : (T[K])"),
+        ("T['a'] extends U['b'] ? A | B : C & D", "(T['a']) extends (U['b']) ? (A | B) : (C & D)"),
+        ("A | B extends C | D ? E : F", "(A | B) extends (C | D) ? E : F"),
+        ("A extends B ? C : D extends E ? F : G", "A extends B ? C : (D extends E ? F : G)"),
+        ("A extends B ? C extends D ? E : F : G", "A extends B ? (C extends D ? E : F) : G"),
+        ("Never..A extends B ? C : D | E", "Never..(A extends B ? C : (D | E))"),
+        ("{a: T} extends {} ? T : Never", "({a: T}) extends {} ? T : Never"),
+        ("SI(1, 1) extends AnySI ? T : Never", "(SI(1, 1)) extends AnySI ? T : Never"),
+    ] {
+        assert_eq!(expr_u(notation), expr_u(in_brackets), "{notation}");
+        assert_eq!(expr_u(notation), expr_u(&expr_u(notation).to_string()), "{notation}");
+    }
+    assert_eq!(
+        sig_u("<T extends A | B = C extends D ? E | F : G>() -> ()"),
+        sig_u("<T extends (A | B) = (C extends D ? (E | F) : G)>() -> ()"),
+    );
 }

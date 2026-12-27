@@ -28,9 +28,10 @@ pub trait FormattableType: Type {
     fn format_operator(operator: &Self::Operator, f: &mut fmt::Formatter<'_>) -> fmt::Result;
 }
 
-/// Formats a string for use in type notation (quotes and escapes if needed).
+/// Formats a string for use in type notation (quotes and escapes if needed). Unquoted only if it parses as an
+/// identifier.
 pub fn format_string(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric()) {
+    if s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric()) {
         s.to_string()
     } else {
         format!("\"{}\"", escape_string_content(s))
@@ -88,13 +89,10 @@ pub fn format_type_params<T: FormattableType, R: UnscopedRef>(
 }
 
 fn format_type_param(param_id: LocalParamID, f: &mut std::fmt::Formatter<'_>) -> fmt::Result {
-    if (param_id.0 as u8).is_ascii_lowercase() || (param_id.0 as u8).is_ascii_uppercase() {
-        let c = param_id.0 as u8 as char;
-        write!(f, "{c}")?;
-    } else {
-        write!(f, "#{}", param_id.0)?;
+    match u8::try_from(param_id.0) {
+        Ok(letter) if letter.is_ascii_alphabetic() => write!(f, "{}", letter as char),
+        _ => write!(f, "#{}", param_id.0),
     }
-    Ok(())
 }
 
 impl<T: FormattableType, R: UnscopedRef> fmt::Display for TypeParameters<T, R> {
@@ -141,7 +139,7 @@ impl FormattableType for DemoType {
                 Ok(())
             }
             Self::Sortable => Ok(write!(f, "Sortable")?),
-            Self::String(Some(literal)) => Ok(write!(f, "\"{literal}\"")?),
+            Self::String(Some(literal)) => Ok(write!(f, "\"{}\"", escape_string_content(literal))?),
             Self::String(None) => Ok(write!(f, "String")?),
             Self::Unit => Ok(write!(f, "Unit")?),
             Self::SI(unit, scale) => {
@@ -208,23 +206,32 @@ fn format_effects<T: FormattableType, R: UnscopedRef>(
 
 impl<T: FormattableType, R: UnscopedRef> TypeExpr<T, R> {
     pub fn format_type(&self, f: &mut std::fmt::Formatter<'_>, atomic: bool) -> fmt::Result {
+        let in_brackets = atomic
+            && matches!(
+                self,
+                Self::Conditional(_)
+                    | Self::Index { .. }
+                    | Self::Intersection(..)
+                    | Self::KeyOf(_)
+                    | Self::Operation { .. }
+                    | Self::Bounded { .. }
+                    | Self::Union(..)
+            );
+        if in_brackets {
+            write!(f, "(")?;
+            self.format_type(f, false)?;
+            return write!(f, ")");
+        }
         match self {
             Self::Any => Ok(write!(f, "Any")?),
             Self::Conditional(conditional) => {
-                if atomic {
-                    write!(f, "(")?;
-                }
                 conditional.t_test.format_type(f, true)?;
                 write!(f, " extends ")?;
                 conditional.t_test_bound.format_type(f, true)?;
                 write!(f, " ? ")?;
                 conditional.t_then.format_type(f, true)?;
                 write!(f, " : ")?;
-                conditional.t_else.format_type(f, true)?;
-                if atomic {
-                    write!(f, ")")?;
-                }
-                Ok(())
+                conditional.t_else.format_type(f, true)
             }
             Self::Constructor { inner, parameters } => inner.format_type(parameters, f),
             Self::Mapped(mapped) => {
@@ -237,61 +244,29 @@ impl<T: FormattableType, R: UnscopedRef> TypeExpr<T, R> {
                 write!(f, "}}")
             }
             Self::Index { expr, index } => {
-                if atomic {
-                    write!(f, "(")?;
-                }
                 expr.format_type(f, true)?;
                 write!(f, "[")?;
                 index.format_type(f, false)?;
-                write!(f, "]")?;
-                if atomic {
-                    write!(f, ")")?;
-                }
-                Ok(())
+                write!(f, "]")
             }
             Self::Type(inst) => inst.format_type::<R>(&ConstructorParams::default(), f),
             Self::Intersection(a, b) => {
-                if atomic {
-                    write!(f, "(")?;
-                    a.format_type(f, true)?;
-                    write!(f, " & ")?;
-                    b.format_type(f, true)?;
-                    Ok(write!(f, ")")?)
-                } else {
-                    a.format_type(f, true)?;
-                    write!(f, " & ")?;
-                    b.format_type(f, true)
-                }
+                a.format_type(f, true)?;
+                write!(f, " & ")?;
+                b.format_type(f, true)
             }
             Self::KeyOf(expr) => {
-                if atomic {
-                    write!(f, "(")?;
-                }
                 write!(f, "keyof ")?;
-                expr.format_type(f, true)?;
-                if atomic {
-                    write!(f, ")")?;
-                }
-                Ok(())
+                expr.format_type(f, true)
             }
             Self::Operation { a, b, operator } => {
-                if atomic {
-                    write!(f, "(")?;
-                }
                 a.format_type(f, true)?;
                 write!(f, " ")?;
                 T::format_operator(operator, f)?;
                 write!(f, " ")?;
-                b.format_type(f, true)?;
-                if atomic {
-                    write!(f, ")")?;
-                }
-                Ok(())
+                b.format_type(f, true)
             }
             Self::Bounded { lower, upper } => {
-                if atomic {
-                    write!(f, "(")?;
-                }
                 if lower == upper {
                     write!(f, "=")?;
                     upper.format_type(f, upper.is_bounded())?;
@@ -299,9 +274,6 @@ impl<T: FormattableType, R: UnscopedRef> TypeExpr<T, R> {
                     lower.format_type(f, lower.is_bounded())?;
                     write!(f, "..")?;
                     upper.format_type(f, upper.is_bounded())?;
-                }
-                if atomic {
-                    write!(f, ")")?;
                 }
                 Ok(())
             }
@@ -331,21 +303,12 @@ impl<T: FormattableType, R: UnscopedRef> TypeExpr<T, R> {
                 if !*infer {
                     write!(f, "!")?;
                 }
-                format_type_param(*param_id, f)?;
-                Ok(())
+                format_type_param(*param_id, f)
             }
             Self::Union(a, b) => {
-                if atomic {
-                    write!(f, "(")?;
-                    a.format_type(f, true)?;
-                    write!(f, " | ")?;
-                    b.format_type(f, true)?;
-                    Ok(write!(f, ")")?)
-                } else {
-                    a.format_type(f, true)?;
-                    write!(f, " | ")?;
-                    b.format_type(f, true)
-                }
+                a.format_type(f, true)?;
+                write!(f, " | ")?;
+                b.format_type(f, true)
             }
         }
     }

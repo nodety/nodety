@@ -165,21 +165,8 @@ impl Type for DemoType {
     fn key_type<R: TypeRef>(&self, fields: &ConstructorParams<Self, R>) -> ConcreteTypeExpr<Self> {
         match self {
             Self::Record => {
-                let mut keys = fields.keys().cloned().collect::<Vec<String>>();
-                let Some(first) = keys.pop() else {
-                    return TypeExpr::Never;
-                };
-                let Some(second) = keys.pop() else {
-                    return TypeExpr::Type(Self::String(Some(first)));
-                };
-                let mut current = TypeExpr::Union(
-                    Box::new(TypeExpr::Type(Self::String(Some(first)))),
-                    Box::new(TypeExpr::Type(Self::String(Some(second)))),
-                );
-                while let Some(key) = keys.pop() {
-                    current = TypeExpr::Union(Box::new(current), Box::new(TypeExpr::Type(Self::String(Some(key)))))
-                }
-                current
+                let keys = fields.keys().cloned().collect::<Vec<String>>();
+                TypeExpr::from_unions(keys.into_iter().rev().map(|key| TypeExpr::Type(Self::String(Some(key)))))
             }
             #[allow(deprecated)]
             Self::Array => TypeExpr::Type(Self::Integer),

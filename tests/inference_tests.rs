@@ -7,7 +7,7 @@ use nodety::{
     demo_type::DemoType,
     inference::{InferenceConfig, InferenceStep},
     nodety::{Edge, Node},
-    scope::LocalParamID,
+    scope::{LocalParamID, Scope, ScopePointer, type_parameter::TypeParameter},
     type_expr::{ScopedTypeRef, TypeExpr},
 };
 use petgraph::graph::NodeIndex;
@@ -678,4 +678,103 @@ fn a_closure_with_a_wider_input_infers_the_parameters_next_to_it() {
     assert_eq!(nodety.validate(&scopes), vec![]);
     let inferred_t = scopes[&NodeIndex::from(1)].lookup_inferred(&LocalParamID::from("T")).unwrap();
     assert_eq!(inferred_t.0, Type(String(None)));
+}
+
+/// The parameters of a generic closure are inferred from the input it flows into, whose inputs are narrower than the
+/// closure's: here `C` of a comparison taking any `index`, flowing into an input called with the index `1`.
+#[test]
+fn a_generic_closure_with_a_wider_input_infers_its_parameters() {
+    let nodety = graph(
+        vec![
+            sig_u("() -> (<C extends {time: Comparable | Unit}>({index: Integer, row: Array<C>}) -> (Integer))"),
+            sig_u("(({index: 1, row: Array<{time: Integer | Unit, club: String}>}) -> (Integer)) -> ()"),
+        ],
+        vec![(0, 1, 0, 0)],
+    );
+    let scopes = nodety.infer(&InferenceConfig::default());
+    assert_eq!(nodety.validate(&scopes), vec![]);
+}
+
+/// The second node feeds its own first input: `A` has the candidates `A | B`, from that edge, and what the closure takes.
+/// The first one references `A`, so it can't be picked and nothing waits for the `B` in it.
+#[test]
+fn a_candidate_that_references_its_own_parameter_is_not_waited_for() {
+    let nodety = graph(
+        vec![sig_u("() -> ((Integer) -> (String))"), sig_u("<A, B>(A, (B) -> (A | B)) -> (B, A | B)")],
+        vec![(1, 1, 1, 0), (0, 1, 0, 1)],
+    );
+    let scopes = nodety.infer(&InferenceConfig::default());
+    assert_eq!(expr("A").normalize(&scopes[&NodeIndex::new(1)]), expr("String"));
+}
+
+/// The parameter gets inferred to the type of the generic closure, which then has to be a supertype of the closure.
+#[test]
+fn test_generic_closure_flows_through_a_parameter() {
+    for (source, target) in [
+        ("() -> (<P>(P) -> (P))", "<T>(T) -> (T)"),
+        ("() -> ({f: <P>(P) -> (P)})", "<T>({f: T}) -> (T)"),
+        ("() -> (<P>(P) -> (P))", "<T extends (Integer) -> (Integer)>(T) -> (T)"),
+        ("() -> (<P>(P) -> (P))", "<T>(T | Unit) -> (T)"),
+        ("() -> (<P>(P) -> (P))", "((<P>(P) -> (P)) | Unit) -> ()"),
+    ] {
+        let graph = graph(vec![sig_u(source), sig_u(target)], vec![(0, 1, 0, 0)]);
+        let scopes = graph.infer(&InferenceConfig::default());
+        assert_eq!(graph.validate(&scopes), [], "{source} into {target}");
+    }
+}
+
+/// The parameters of a signature in a bound belong to the bound, inference doesn't wait for them.
+#[test]
+fn test_parameter_bound_by_a_generic_signature_is_inferred() {
+    for (source, bound) in [
+        ("<P>(P) -> (P)", "<P>(P) -> (P)"),
+        ("(Any) -> (Integer)", "<P>(P) -> (Any)"),
+        ("{f: <P>(P) -> (P)}", "{f: <P>(P) -> (P)}"),
+        ("(Any) -> ({a: Never})", "<P>(P) -> ({[K in keyof {a: Unit}]: P})"),
+        ("(Any) -> (Never)", "<P>(P) -> ({[K in keyof P]: K})"),
+    ] {
+        let source_node = sig_u(&format!("() -> ({source})"));
+        let graph = graph(vec![source_node, sig_u(&format!("<T extends {bound}>(T) -> (T)"))], vec![(0, 1, 0, 0)]);
+        let scopes = graph.infer(&InferenceConfig::default());
+        let (inferred, scope) = scopes[&NodeIndex::from(1)].lookup_inferred(&"T".into()).expect(bound);
+        assert_eq!(inferred.normalize(&scope), expr(source));
+    }
+}
+
+/// Each arm and each union nested in it as a further candidate would be compared with all the others, which took cubic
+/// time in the number of arms.
+#[test]
+fn a_union_is_a_single_candidate_of_a_parameter() {
+    let mut scope = Scope::new_root();
+    scope.define("T".into(), TypeParameter::default());
+    let scope = ScopePointer::new(scope);
+    let union = expr("1 | 2 | 3 | 4 | 5");
+    let candidates = expr("T").collect_candidates(&union, &scope, &ScopePointer::new_root(), true, false);
+    let candidates: Vec<_> = candidates.into_values().flatten().map(|candidate| candidate.t).collect();
+    assert_eq!(candidates, [union]);
+}
+
+/// A parameter that flows into a union wider than its bound is the part of the union within the bound, however the union
+/// is nested.
+#[test]
+fn a_bounded_parameter_flows_into_a_wider_union() {
+    for (union, inferred) in [
+        ("(Integer | String) | Unit", "Integer | String"),
+        ("Integer | (String | Unit)", "Integer | String"),
+        ("Unit | (Integer | String)", "Integer | String"),
+        ("(Boolean | Integer) | (Unit | String)", "Integer | String"),
+        ("Integer | Unit", "Integer"),
+    ] {
+        let output = (sig_u("<T extends Integer | String>() -> (T, Array<T>)"), sig_u(&format!("({union}) -> ()")));
+        let closure = (
+            sig_u("<T extends Integer | String>((T) -> (Integer)) -> (T, Array<T>)"),
+            sig_u(&format!("() -> (({union}) -> (Integer))")),
+        );
+        for ((bounded, other), edge) in [(output, (0, 1, 0, 0)), (closure, (1, 0, 0, 0))] {
+            let nodety = graph(vec![bounded, other, sig_u("<S>(Array<S>) -> (S)")], vec![edge, (0, 2, 1, 0)]);
+            let scopes = nodety.infer(&InferenceConfig::default());
+            assert_eq!(nodety.validate(&scopes), [], "{union}");
+            assert_eq!(expr("S").normalize(&scopes[&NodeIndex::new(2)]), expr(inferred), "{union}");
+        }
+    }
 }

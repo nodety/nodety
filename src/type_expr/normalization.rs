@@ -2,8 +2,7 @@ use crate::{
     scope::ScopePointer,
     r#type::Type,
     type_expr::{
-        AsScopedRef, ConstructorParams, ScopedRefView, ScopedTypeExpr, ScopedTypeRef, TypeExpr,
-        conditional::Conditional, mapped::Mapped,
+        AsScopedRef, ScopedRefView, ScopedTypeExpr, ScopedTypeRef, TypeExpr, conditional::Conditional, mapped::Mapped,
     },
 };
 
@@ -17,7 +16,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
     ///
     /// **Important:** The resulting expression might contain ScopePortals even if self didn't.
     pub fn normalize(&self, scope: &ScopePointer<T>) -> ScopedTypeExpr<T> {
-        let (_, scope) = self.build_uninferred_child_scope(scope);
+        let scope = self.uninferred_child_scope(scope);
 
         match self {
             Self::Any => TypeExpr::Any,
@@ -125,10 +124,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 if parameters.is_empty() {
                     return TypeExpr::Type(inner.clone());
                 }
-                let mut normalized_params = ConstructorParams::new();
-                for (ident, param) in parameters {
-                    normalized_params.insert(ident.clone(), param.normalize(&scope));
-                }
+                let normalized_params = parameters.iter().map(|(k, v)| (k.clone(), v.normalize(&scope))).collect();
                 TypeExpr::Constructor { inner: inner.clone(), parameters: normalized_params }
             }
 
@@ -149,31 +145,15 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 
             Self::Ref(r) => match r.view() {
                 ScopedRefView::Param(param) => {
-                    if let Some((inferred, inferred_scope)) = scope.lookup_inferred(&param.param_id) {
+                    if let Some((inferred, inferred_scope)) = scope.lookup_inferred_ref(&param.param_id) {
                         // Through a portal: the parameters left in it are those of the scope it was inferred in.
-                        TypeExpr::scope_portal(inferred, inferred_scope).normalize(&scope)
+                        normalize_portal(inferred, inferred_scope, &scope)
                     } else {
                         TypeExpr::Ref(ScopedTypeRef::Param(*param))
                     }
                 }
 
-                ScopedRefView::ScopedExpr { expr, scope: portal } => {
-                    // Normalize beforehand so that `normalized_expr.contains_type_param` is checked after params got resolved.
-                    let normalized_expr = expr.normalize(portal);
-                    // If the portal teleports to the same scope as we're in already it has no effect and can be removed.
-                    // if both the portal and the running scope are empty, it is also safe to say that it doesn't have an effect.
-                    // If the running scope is not empty but the portal is not, the portal still blocks its contents from the outer scope
-                    // And thus shouldn't be removed.
-                    if portal == &scope
-                        || (portal.is_empty() && scope.is_empty())
-                        || !normalized_expr.contains_type_param()
-                    {
-                        // remove the portal
-                        normalized_expr
-                    } else {
-                        TypeExpr::scope_portal(normalized_expr, ScopePointer::clone(portal))
-                    }
-                }
+                ScopedRefView::ScopedExpr { expr, scope: portal } => normalize_portal(expr, portal, &scope),
             },
 
             Self::Index { expr, index } => {
@@ -207,6 +187,26 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             TypeExpr::Type(t) => Some(t),
             _ => None,
         }
+    }
+}
+
+/// Normalizes `expr`, which lives in `portal`, to an expression in `scope`.
+fn normalize_portal<T: Type>(
+    expr: &ScopedTypeExpr<T>,
+    portal: &ScopePointer<T>,
+    scope: &ScopePointer<T>,
+) -> ScopedTypeExpr<T> {
+    // Normalize beforehand so that `normalized_expr.contains_type_param` is checked after params got resolved.
+    let normalized_expr = expr.normalize(portal);
+    // If the portal teleports to the same scope as we're in already it has no effect and can be removed.
+    // if both the portal and the running scope are empty, it is also safe to say that it doesn't have an effect.
+    // If the running scope is not empty but the portal is not, the portal still blocks its contents from the outer scope
+    // And thus shouldn't be removed.
+    if portal == scope || (portal.is_empty() && scope.is_empty()) || !normalized_expr.contains_type_param() {
+        // remove the portal
+        normalized_expr
+    } else {
+        TypeExpr::scope_portal(normalized_expr, ScopePointer::clone(portal))
     }
 }
 
@@ -246,12 +246,4 @@ mod tests {
         let conditional = expr("(Unit|String) extends Unit ? Never : String");
         assert_eq!(expr("String"), conditional.normalize_naive());
     }
-
-    // #[test]
-    // fn test_normalize_operation() {
-    //     let operation = expr("Any * Any");
-    //     let normalized = operation.normalize_naive();
-    //     dbg!(&normalized);
-    //     // assert_eq!(normalized, expr("() -> ()"));
-    // }
 }

@@ -75,8 +75,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 //
                 // C will get inferred using the keyof(bound of T) Even when T is not yet inferred.
                 ScopedRefView::Param(param) => {
-                    let (inferred, scope) = scope.lookup_inferred(&param.param_id)?;
-                    inferred.keyof(&scope)
+                    let (inferred, scope) = scope.lookup_inferred_ref(&param.param_id)?;
+                    inferred.keyof(scope)
                 }
                 ScopedRefView::ScopedExpr { expr, scope: portal } => expr.keyof(portal),
             },
@@ -98,8 +98,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 Some((T::keyof_node_signature(node_signature).into(), ScopePointer::clone(scope)))
             }
             Self::PortTypes(_) => Some((TypeExpr::Never, ScopePointer::clone(scope))),
-            // @todo
-            Self::Conditional { .. } => Some((TypeExpr::Never, ScopePointer::clone(scope))),
+            Self::Conditional(conditional) => conditional.distribute(scope)?.keyof(scope),
             Self::Never => Some((TypeExpr::Never, ScopePointer::clone(scope))),
         }
     }

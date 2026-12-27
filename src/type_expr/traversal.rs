@@ -1,7 +1,7 @@
 use crate::{
     Type, TypeExpr,
-    scope::{GlobalParameterId, ScopePointer},
-    type_expr::{ScopedTypeRef, TypeRef, subtyping::SupertypeResult},
+    scope::{GlobalParameterId, LocalParamID, Scope, ScopePointer},
+    type_expr::{ParamRef, ScopedTypeRef, TypeRef, subtyping::SupertypeResult},
 };
 use std::{borrow::Cow, collections::HashSet};
 
@@ -17,6 +17,15 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
             _ => walker(self),
         }
     }
+}
+
+/// What [TypeExpr::visit_referenced_params] follows from a parameter to further ones.
+#[derive(Clone, Copy)]
+pub(crate) enum Follow {
+    /// Its inferred type.
+    Inferred,
+    /// Its inferred type, or its bound if it has none.
+    Bounds,
 }
 
 // Traversal functions cannot be generic over R because the visitor functions have to always accept
@@ -61,50 +70,151 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         );
     }
 
+    /// Calls `visit` for every reference to a type parameter as `self` is written, with whether the parameter is
+    /// defined outside of `self`. References to the key of a mapped type are left out.
+    ///
+    /// Evaluates nothing, so it needs no scope and also ends if parameters are bound by themselves.
+    ///
+    /// Not [Self::traverse_mut] on a clone, which would be shorter: it runs all through inference, which then takes 6 to
+    /// 10 % longer.
+    pub(crate) fn visit_written_params(&self, visit: &mut impl FnMut(&ParamRef, bool)) {
+        self.visit_params_defined_by(&mut Vec::new(), &ScopePointer::new_root(), visit);
+    }
+
+    /// `defined` are the parameters defined around `self` within `scope`, innermost last.
+    fn visit_params_defined_by(
+        &self,
+        defined: &mut Vec<(LocalParamID, Definition)>,
+        scope: &ScopePointer<T>,
+        visit: &mut impl FnMut(&ParamRef, bool),
+    ) {
+        let outer = defined.len();
+        match self {
+            Self::Type(_) | Self::Any | Self::Never => (),
+            Self::Ref(ScopedTypeRef::Param(param)) => {
+                match defined.iter().rev().find(|(id, _)| *id == param.param_id) {
+                    Some((_, Definition::MappedKey)) => (),
+                    Some((_, Definition::Parameter)) => visit(param, false),
+                    None => visit(param, scope.lookup(&param.param_id).is_none()),
+                }
+            }
+            Self::Ref(ScopedTypeRef::ScopedExpr { expr, scope }) => {
+                expr.visit_params_defined_by(&mut Vec::new(), scope, visit);
+            }
+            Self::KeyOf(expr) => expr.visit_params_defined_by(defined, scope, visit),
+            Self::Operation { a, b, .. }
+            | Self::Index { expr: a, index: b }
+            | Self::Union(a, b)
+            | Self::Intersection(a, b)
+            | Self::Bounded { lower: a, upper: b } => {
+                a.visit_params_defined_by(defined, scope, visit);
+                b.visit_params_defined_by(defined, scope, visit);
+            }
+            Self::Constructor { parameters, .. } => {
+                parameters.values().for_each(|p| p.visit_params_defined_by(defined, scope, visit));
+            }
+            Self::PortTypes(ports) => ports.iter().for_each(|p| p.visit_params_defined_by(defined, scope, visit)),
+            Self::NodeSignature(sig) => {
+                defined.extend(sig.parameters.keys().map(|id| (*id, Definition::Parameter)));
+                [&sig.inputs, &sig.outputs, &sig.effects, &sig.handles]
+                    .into_iter()
+                    .chain(sig.parameters.values().flat_map(|param| param.bound.iter().chain(&param.default)))
+                    .for_each(|t| t.visit_params_defined_by(defined, scope, visit));
+            }
+            Self::Conditional(conditional) => {
+                [&conditional.t_test, &conditional.t_test_bound, &conditional.t_then, &conditional.t_else]
+                    .into_iter()
+                    .for_each(|t| t.visit_params_defined_by(defined, scope, visit));
+            }
+            Self::Mapped(mapped) => {
+                mapped.source.visit_params_defined_by(defined, scope, visit);
+                defined.push((mapped.key_param, Definition::MappedKey));
+                mapped.value.visit_params_defined_by(defined, scope, visit);
+            }
+        }
+        defined.truncate(outer);
+    }
+
     /// The type parameters `self` references, directly or through the inferred types of the parameters it
     /// references, each once. Parameters that can't be looked up are left out.
     pub fn referenced_params(&self, scope: &ScopePointer<T>) -> Vec<GlobalParameterId<T>> {
         let mut referenced = Vec::new();
-        self.visit_referenced_params(scope, &mut |id| referenced.extend(id.cloned()));
+        self.visit_referenced_params(scope, Follow::Inferred, &mut |id| referenced.extend(id.cloned()));
         referenced
     }
 
     /// Calls `visit` for every type parameter `self` references, directly or through the inferred types of the
-    /// parameters it references, with `None` for each reference that can't be looked up.
+    /// parameters it references, with `None` for each reference that can't be looked up. With [Follow::Bounds] also
+    /// through the bounds of the uninferred ones.
+    ///
+    /// The parameters a signature within `self` defines, like `P` in `<P>(P) -> (P)`, and the keys of mapped types are
+    /// left out: they belong to the type and never get inferred.
     ///
     /// Each parameter is visited and each inferred type walked once, so nested inferred types
     /// (`T2 = {a: T1, b: T1}`, `T3 = {a: T2, b: T2}`, ...) take linear instead of exponential time.
     pub(crate) fn visit_referenced_params(
         &self,
         scope: &ScopePointer<T>,
+        follow: Follow,
         visit: &mut impl FnMut(Option<&GlobalParameterId<T>>),
     ) {
         let mut visited = HashSet::new();
+        // The scopes of the signatures and mapped types within the walked types.
+        let mut inner_scopes = HashSet::new();
         let mut pending = vec![(self.clone(), ScopePointer::clone(scope))];
         while let Some((mut expr, expr_scope)) = pending.pop() {
             // `traverse_mut` doesn't follow inferred types, so that each one gets walked only once here.
             expr.traverse_mut(
                 &expr_scope,
                 &mut |expr, traversal_scope, _is_tl_union| {
-                    // Like `traverse`, walk a mapped type as what it evaluates to, so that its key parameter
-                    // doesn't count as referenced.
+                    // Like `traverse`, walk a mapped type as what it evaluates to.
                     if let Self::Mapped(mapped) = expr
                         && let Some(evaluated) = mapped.evaluate(traversal_scope)
                     {
                         *expr = evaluated;
+                    }
+                    let mut read_in_inner_scope = |t: &mut Self, scope: &ScopePointer<T>| {
+                        *t = TypeExpr::scope_portal(std::mem::take(t), ScopePointer::clone(scope));
+                        inner_scopes.insert(ScopePointer::clone(scope));
+                    };
+                    match expr {
+                        Self::Mapped(mapped) => {
+                            let scope = mapped.value_scope(traversal_scope, None);
+                            read_in_inner_scope(&mut mapped.value, &scope);
+                        }
+                        Self::NodeSignature(sig) if !sig.parameters.is_empty() => {
+                            let mut scope = Scope::new_child(traversal_scope);
+                            for (ident, param) in &sig.parameters {
+                                scope.define(*ident, param.clone());
+                            }
+                            let scope = ScopePointer::new(scope);
+                            [&mut sig.inputs, &mut sig.outputs, &mut sig.effects, &mut sig.handles]
+                                .into_iter()
+                                .chain(
+                                    sig.parameters.values_mut().flat_map(|p| p.bound.iter_mut().chain(&mut p.default)),
+                                )
+                                .for_each(|t| read_in_inner_scope(t, &scope));
+                        }
+                        _ => (),
                     }
                     let Some(param) = expr.as_param() else { return };
                     let Some(param_scope) = traversal_scope.lookup_scope(&param.param_id) else {
                         visit(None);
                         return;
                     };
+                    if inner_scopes.contains(&param_scope) {
+                        return;
+                    }
                     let id = GlobalParameterId { scope: param_scope, local_id: param.param_id };
                     if !visited.insert(id.clone()) {
                         return;
                     }
-                    if let Some(inferred) = id.scope.lookup_inferred(&id.local_id) {
-                        pending.push(inferred);
-                    }
+                    pending.extend(match follow {
+                        Follow::Inferred => id.scope.lookup_inferred(&id.local_id),
+                        Follow::Bounds => {
+                            id.scope.lookup_bound(&id.local_id).map(|(bound, scope)| (bound.into_owned(), scope))
+                        }
+                    });
                     visit(Some(&id));
                 },
                 false,
@@ -135,7 +245,7 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         let self_is_union = matches!(self, Self::Union(_, _));
         walker(self, scope, if self_is_union { false } else { is_top_level_union });
 
-        let (_, scope) = self.build_uninferred_child_scope(scope);
+        let scope = self.uninferred_child_scope(scope);
 
         match self {
             Self::Operation { a, b, .. } => {
@@ -218,7 +328,7 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         let self_is_union = matches!(self, Self::Union(_, _));
         walker(self, scope, if self_is_union { false } else { is_top_level_union });
 
-        let (_, scope) = self.build_uninferred_child_scope(scope);
+        let scope = self.uninferred_child_scope(scope);
 
         match self {
             Self::Operation { a, b, .. } => {
@@ -251,10 +361,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
             Self::Type(_) => (),
 
             Self::Ref(ScopedTypeRef::Param(param)) => {
-                let Some((inferred, inferred_scope)) = scope.lookup_inferred(&param.param_id) else {
+                let Some((inferred, inferred_scope)) = scope.lookup_inferred_ref(&param.param_id) else {
                     return;
                 };
-                inferred.traverse(&inferred_scope, walker, is_top_level_union);
+                inferred.traverse(inferred_scope, walker, is_top_level_union);
             }
 
             Self::Ref(ScopedTypeRef::ScopedExpr { expr, scope: portal }) => expr.traverse(portal, walker, false),
@@ -320,12 +430,16 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
 
         let (own, own_scope) = self.build_uninferred_child_scope(own_scope);
         let (other, other_scope) = if infer_other {
-            other.build_inferred_child_scope(own.as_ref(), other_scope, &own_scope)
+            other.build_inferred_child_scope(own.as_ref(), other_scope, &own_scope, variance.flip())
         } else {
             other.build_uninferred_child_scope(other_scope)
         };
 
         match (own.as_ref(), other.as_ref()) {
+            // What an operation computes to has no parameters that could get a candidate. First, so that it isn't computed for
+            // each arm of a union.
+            (Self::Operation { .. }, _) => (),
+
             // Unions first so that during candidate collection type type type params get visited by all union variants before being looked up.
             (own @ Self::Union(_, _), other) => {
                 let mut own_arms = Vec::new();
@@ -333,15 +447,16 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                 let (generic, concrete): (Vec<&Self>, Vec<&Self>) =
                     own_arms.into_iter().partition(|arm| arm.contains_type_param());
                 // In `P | C`, the arms of `other` that `C` already covers are no candidates for `P`: `'a' | Unit`
-                // against `O | Unit` gives `O = 'a'`.
+                // against `O | Unit` gives `O = 'a'`. `C` itself has no parameter that could get a candidate.
                 let uncovered = other.without_arms_covered_by(&concrete, &own_scope, &other_scope);
                 for arm in generic {
                     arm.traverse_parallel(&uncovered, &own_scope, &other_scope, infer_other, variance, walker);
                 }
-                for arm in concrete {
-                    arm.traverse_parallel(other, &own_scope, &other_scope, infer_other, variance, walker);
-                }
             }
+
+            // An uninferred parameter takes the union as a whole, `walker` got it above. Each arm and each union nested in
+            // it would only be another candidate to compare with all the others.
+            (own, Self::Union(_, _)) if own.is_uninferred_param(&own_scope) => (),
 
             (own, Self::Union(other_a, other_b)) => {
                 own.traverse_parallel(other_a, &own_scope, &other_scope, infer_other, variance, walker);
@@ -357,21 +472,6 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                 own.traverse_parallel(upper, &own_scope, &other_scope, infer_other, variance, walker);
             }
 
-            (Self::Operation { a, b, operator }, other) => {
-                let (Some(a_normalized), Some(b_normalized)) =
-                    (a.normalize_concrete(&own_scope), b.normalize_concrete(&own_scope))
-                else {
-                    return;
-                };
-                TypeExpr::from(T::operation(&a_normalized, operator, &b_normalized)).traverse_parallel(
-                    other,
-                    &own_scope,
-                    &other_scope,
-                    infer_other,
-                    variance,
-                    walker,
-                );
-            }
             (own, Self::Operation { a, b, operator }) => {
                 let (Some(a_normalized), Some(b_normalized)) =
                     (a.normalize_concrete(&other_scope), b.normalize_concrete(&other_scope))
@@ -380,8 +480,8 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                 };
                 own.traverse_parallel(
                     &T::operation(&a_normalized, operator, &b_normalized).into(),
-                    &other_scope,
                     &own_scope,
+                    &other_scope,
                     infer_other,
                     variance,
                     walker,
@@ -390,12 +490,13 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
 
             (Self::Ref(own_ref), other) => match own_ref {
                 ScopedTypeRef::Param(param) => {
-                    let Some((own_inferred, own_inferred_scope)) = own_scope.lookup_inferred(&param.param_id) else {
+                    let Some((own_inferred, own_inferred_scope)) = own_scope.lookup_inferred_ref(&param.param_id)
+                    else {
                         return;
                     };
                     own_inferred.traverse_parallel(
                         other,
-                        &own_inferred_scope,
+                        own_inferred_scope,
                         &other_scope,
                         infer_other,
                         variance,
@@ -408,14 +509,14 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
             },
             (own, Self::Ref(other_ref)) => match other_ref {
                 ScopedTypeRef::Param(param) => {
-                    let Some((other_inferred, other_inferred_scope)) = other_scope.lookup_inferred(&param.param_id)
+                    let Some((other_inferred, other_inferred_scope)) = other_scope.lookup_inferred_ref(&param.param_id)
                     else {
                         return;
                     };
                     own.traverse_parallel(
-                        &other_inferred,
+                        other_inferred,
                         &own_scope,
-                        &other_inferred_scope,
+                        other_inferred_scope,
                         infer_other,
                         variance,
                         walker,
@@ -686,6 +787,12 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         );
         self
     }
+}
+
+/// What defines a type parameter within an expression.
+enum Definition {
+    Parameter,
+    MappedKey,
 }
 
 /// The direction of the flow at a position of a type that collects candidates from another type. It turns around in

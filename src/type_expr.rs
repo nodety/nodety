@@ -11,12 +11,14 @@ use crate::{
             validate_type_parameters,
         },
         subtyping::SupertypeResult,
+        traversal::{Follow, Variance},
     },
 };
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
     fmt::Debug,
+    iter,
 };
 
 mod type_ref;
@@ -254,15 +256,23 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
 
     /// Creates a union from a list of types.
     /// If the list of types is empty, returns [TypeExpr::Never].
+    ///
+    /// The union is balanced, `(A | B) | (C | D)`: whatever walks it recurses once per level, and one level per arm
+    /// would overflow the stack for a thousand arms.
     pub fn from_unions(unions: impl IntoIterator<Item = Self>) -> Self {
-        let mut iter = unions.into_iter();
-        let Some(mut current) = iter.next() else {
-            return TypeExpr::Never;
-        };
-        for exp in iter {
-            current = TypeExpr::Union(Box::new(current), Box::new(exp));
+        let mut arms: Vec<_> = unions.into_iter().collect();
+        while arms.len() > 1 {
+            let mut pairs = arms.into_iter();
+            arms = iter::from_fn(|| {
+                let first = pairs.next()?;
+                Some(match pairs.next() {
+                    Some(second) => first.union_with(second),
+                    None => first,
+                })
+            })
+            .collect();
         }
-        current
+        arms.pop().unwrap_or(TypeExpr::Never)
     }
 
     /// Creates an intersection type from at least one type.
@@ -337,8 +347,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             Self::Ref(r) => match r.view() {
                 ScopedRefView::Param(ParamRef { param_id, .. }) => {
                     let (registered, param_scope) = scope.lookup(param_id)?;
-                    if let Some((inferred, inferred_scope)) = registered.inferred() {
-                        return inferred.is_never(&inferred_scope);
+                    if let Some((inferred, inferred_scope)) = registered.inferred_ref() {
+                        return inferred.is_never(inferred_scope);
                     }
                     let (boundary, boundary_scope) = registered.get_boundary(param_scope);
                     if boundary.is_never(&boundary_scope).unwrap_or(false) {
@@ -402,8 +412,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     if registered.is_rigid() {
                         return Some(false);
                     }
-                    let (inferred, inferred_scope) = registered.inferred()?;
-                    inferred.is_any(&inferred_scope)
+                    let (inferred, inferred_scope) = registered.inferred_ref()?;
+                    inferred.is_any(inferred_scope)
                 }
                 ScopedRefView::ScopedExpr { expr, scope } => expr.is_any(scope),
             },
@@ -425,27 +435,35 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
     ///   inference because if they don't get removed here, they could get inferred again later.
     /// - the uninferred scope for `self`
     pub fn build_uninferred_child_scope<'a>(&'a self, scope: &ScopePointer<T>) -> (Cow<'a, Self>, ScopePointer<T>) {
-        let (without_params, params) = self.extract_generic_parameters();
-        let Some(params) = params else {
-            return (without_params, ScopePointer::clone(scope));
-        };
-        let mut child_scope = Scope::new_child(scope);
-        for (ident, param) in params {
-            child_scope.define(*ident, param.clone().into_scoped());
-        }
-        (without_params, ScopePointer::new(child_scope))
+        (self.extract_generic_parameters().0, self.uninferred_child_scope(scope))
     }
 
-    /// If `self` has parameters, they will be attempted to be inferred from `source`.
+    /// The scope of [Self::build_uninferred_child_scope]. Doesn't clone `self` to remove its parameters.
+    pub(crate) fn uninferred_child_scope(&self, scope: &ScopePointer<T>) -> ScopePointer<T> {
+        let Self::NodeSignature(sig) = self else { return ScopePointer::clone(scope) };
+        if sig.parameters.is_empty() {
+            return ScopePointer::clone(scope);
+        }
+        let mut child_scope = Scope::new_child(scope);
+        for (ident, param) in &sig.parameters {
+            child_scope.define(*ident, param.clone().into_scoped());
+        }
+        ScopePointer::new(child_scope)
+    }
+
+    /// If `self` has parameters, they will be attempted to be inferred from `other`, in the direction of the flow
+    /// between the two: `variance` is [Variance::Contravariant] if `self` flows into `other` (like a generic closure
+    /// into an input), [Variance::Covariant] if `other` flows into `self`.
     /// # Returns
     /// - `self` without parameters. Removing the parameters is necessary when performing
     ///   inference because if they don't get removed here, they could get inferred again later.
     /// - the inferred scope for `self`
     pub fn build_inferred_child_scope<'a, R2: AsScopedRef<T>>(
         &'a self,
-        source: &TypeExpr<T, R2>,
+        other: &TypeExpr<T, R2>,
         own_scope: &ScopePointer<T>,
-        source_scope: &ScopePointer<T>,
+        other_scope: &ScopePointer<T>,
+        variance: Variance,
     ) -> (Cow<'a, Self>, ScopePointer<T>) {
         let (self_without_params, own_params) = self.extract_generic_parameters();
         let Some(own_params) = own_params else {
@@ -463,12 +481,13 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             to_infer.insert(GlobalParameterId { scope: ScopePointer::clone(&own_scope), local_id: *ident });
         }
 
-        let flows = vec![Flow {
-            source: source.clone().into_scoped(),
-            target: self_without_params.as_ref().clone().into_scoped(),
-            source_scope: ScopePointer::clone(source_scope),
-            target_scope: ScopePointer::clone(&own_scope),
-        }];
+        let own = (self_without_params.as_ref().clone().into_scoped(), ScopePointer::clone(&own_scope));
+        let other = (other.clone().into_scoped(), ScopePointer::clone(other_scope));
+        let ((source, source_scope), (target, target_scope), direction) = match variance {
+            Variance::Covariant => (other, own, InferenceDirection::Forward),
+            Variance::Contravariant => (own, other, InferenceDirection::Backward),
+        };
+        let flows = vec![Flow { source, target, source_scope, target_scope }];
         let config = InferenceConfig {
             restrictions: Some(to_infer),
             steps: vec![
@@ -477,18 +496,13 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 // during candidate collection. When that happens the cycle detection
                 // will prevent the variable in own_scope from ever getting inferred.
                 InferenceStep {
-                    direction: InferenceDirection::Forward,
+                    direction: direction.clone(),
                     allow_uninferred: false,
                     infer_candidates: false,
                     // These have to get ignored here
                     ignore_excluded: true,
                 },
-                InferenceStep {
-                    direction: InferenceDirection::Forward,
-                    allow_uninferred: true,
-                    infer_candidates: false,
-                    ignore_excluded: true,
-                },
+                InferenceStep { direction, allow_uninferred: true, infer_candidates: false, ignore_excluded: true },
             ],
             respect_variance: false,
             ..Default::default()
@@ -515,7 +529,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 impl<T: Type> ScopedTypeExpr<T> {
     pub fn validate(&self, scope: &ScopePointer<T>) -> Result<(), TypeExprValidationError> {
         let mut res = Ok(());
-        self.traverse(
+        // `traverse` would evaluate mapped types, which never ends if a bound is cyclic. Cycles are only found out here.
+        self.clone().traverse_mut(
             scope,
             &mut |expr, scope, _is_tl_union| {
                 if let Some(ParamRef { param_id, .. }) = expr.as_param()
@@ -543,35 +558,18 @@ impl<T: Type> ScopedTypeExpr<T> {
     /// Params that reference variables defined somewhere inside self are not included.
     pub fn collect_references_type_params(&self) -> HashSet<LocalParamID> {
         let mut params = HashSet::new();
-
-        self.traverse(
-            &ScopePointer::new_root(),
-            &mut |expr, scope, _is_tl_union| {
-                let Some(ParamRef { param_id, .. }) = expr.as_param() else {
-                    return;
-                };
-                if scope.lookup(param_id).is_none() {
-                    params.insert(*param_id);
-                }
-            },
-            false,
-        );
-
+        self.visit_written_params(&mut |param, is_external| {
+            if is_external {
+                params.insert(param.param_id);
+            }
+        });
         params
     }
 
     pub fn contains_type_param(&self) -> bool {
-        let mut contains_generic = false;
-        let dummy_scope = ScopePointer::new_root();
-        self.traverse(
-            &dummy_scope,
-            &mut |expr, _dummy_scope, _is_tl_union| {
-                contains_generic |= expr.as_param().is_some();
-            },
-            false,
-        );
-
-        contains_generic
+        let mut contains = false;
+        self.visit_written_params(&mut |_, _| contains = true);
+        contains
     }
 
     /// Tests if the expression references a type parameter that points outside of the expression itself.
@@ -579,52 +577,28 @@ impl<T: Type> ScopedTypeExpr<T> {
     /// `<T>(T) -> ()` => returns false because T is defined within the expression
     /// `T & {}` => returns true because T is defined outside of the expression
     pub fn references_external_type_param(&self) -> bool {
-        let mut contains_generic = false;
-        let dummy_scope = ScopePointer::new_root();
-        self.traverse(
-            &dummy_scope,
-            &mut |expr, scope, _is_tl_union| {
-                let Some(ParamRef { param_id, .. }) = expr.as_param() else {
-                    return;
-                };
-                if scope.lookup(param_id).is_none() {
-                    contains_generic = true;
-                } else {
-                    // If look up succeeds, the parameter must have been defined within self.
-                }
-            },
-            false,
-        );
-
-        contains_generic
+        let mut contains = false;
+        self.visit_written_params(&mut |_, is_external| contains |= is_external);
+        contains
     }
 
     pub fn contains_specific_type_param(&self, needle: &LocalParamID) -> bool {
         let mut contains = false;
-        let dummy_scope = ScopePointer::new_root();
-        self.traverse(
-            &dummy_scope,
-            &mut |expr, _dummy_scope, _is_tl_union| {
-                let Some(ParamRef { param_id, .. }) = expr.as_param() else {
-                    return;
-                };
-                if param_id == needle {
-                    contains = true;
-                }
-            },
-            false,
-        );
-
+        self.visit_written_params(&mut |param, _| contains |= param.param_id == *needle);
         contains
     }
 
     pub fn contains_uninferred(&self, scope: &ScopePointer<T>) -> bool {
         let mut contains_uninferred = false;
-        self.visit_referenced_params(scope, &mut |id| {
+        self.visit_referenced_params(scope, Follow::Inferred, &mut |id| {
             contains_uninferred |=
                 id.is_none_or(|id| id.scope.lookup(&id.local_id).is_none_or(|(var, _)| var.is_uninferred()));
         });
         contains_uninferred
+    }
+
+    fn is_uninferred_param(&self, scope: &ScopePointer<T>) -> bool {
+        self.as_param().and_then(|param| scope.lookup(&param.param_id)).is_some_and(|(param, _)| param.is_uninferred())
     }
 
     /// Tests if the expression references the needle anywhere in its structure, also through the inferred types of
@@ -664,16 +638,8 @@ impl<T: Type> ScopedTypeExpr<T> {
     /// If the root expression does not have any parameters, returns a borrowed
     /// reference to self. Otherwise, returns an owned copy of self with all
     /// parameters removed (only one level).
-    pub fn without_params<'a>(&'a self) -> Cow<'a, Self> {
-        match self {
-            Self::NodeSignature(sig) if !sig.parameters.is_empty() => {
-                Cow::Owned(Self::NodeSignature(Box::new(NodeSignature {
-                    parameters: TypeParameters::default(),
-                    ..*sig.clone()
-                })))
-            }
-            expr => Cow::Borrowed(expr),
-        }
+    pub fn without_params(&self) -> Cow<'_, Self> {
+        self.extract_generic_parameters().0
     }
 
     /// # Returns

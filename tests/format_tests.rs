@@ -177,3 +177,24 @@ fn test_format_concrete_node_signature() {
     let sig = NodeSignature::<DemoType>::from_str("(Integer) -> (String)").unwrap().try_into_concrete().unwrap();
     assert_eq!("(Integer) -> (String)", format!("{sig}"));
 }
+
+/// Only the ids of single letters are written as a letter, not every id whose last byte is one, like 353 (0x161).
+#[test]
+fn test_format_parameter_ids_parse_back() {
+    let signature = sig_u("<a, #353>(#353) -> (a)");
+    assert_eq!("<a, #353>(#353) -> (a)", signature.to_string());
+    for id in 0..1000 {
+        let param = TypeExpr::param(LocalParamID(id));
+        assert_eq!(param, expr_u(&param.to_string()));
+    }
+}
+
+#[test]
+fn test_format_quotes_what_is_no_identifier() {
+    for notation in [r#"{"1": Integer}"#, r#"{"2nd": Integer}"#, r#"{"größe": Integer}"#, r#""a \"quoted\" \\ word""#]
+    {
+        let expr = expr_u(notation);
+        assert_eq!(notation, expr.to_string());
+        assert_eq!(expr, expr_u(&expr.to_string()));
+    }
+}
