@@ -821,9 +821,9 @@ fn keyof_uses_exact_keys_once_parameter_is_inferred() {
     assert!(matches!(keys.supertype_of(&expr("'missing'"), &scope, &scope), SupertypeResult::Unrelated(_)));
 }
 
-/// A type that can't be evaluated until its parameters are inferred is still a supertype of itself.
+/// The outputs can't be evaluated, because the parameters of a signature are never inferred.
 #[test]
-fn test_unevaluated_types_are_supertypes_of_themselves() {
+fn test_generic_signatures_are_supertypes_of_themselves() {
     for signature in [
         "<P extends {a: Any}>(P) -> (P['a'])",
         "<P extends {}, Q extends keyof P>(P, Q) -> (P[Q])",
@@ -833,16 +833,15 @@ fn test_unevaluated_types_are_supertypes_of_themselves() {
         "<P extends {}>(P) -> ({[K in keyof P]: Array<K>})",
         "<P>(P) -> (P + 1)",
     ] {
-        let signature = expr(signature);
-        assert_eq!(signature.supertype_of_naive(&signature), SupertypeResult::Supertype, "{signature:?}");
+        let parent = expr(&format!("{{f: {signature}}}"));
+        let child = expr(&format!("{{f: {signature}, g: Integer}}"));
+        assert_eq!(parent.supertype_of_naive(&child), SupertypeResult::Supertype, "{signature}");
     }
 
-    let scope = ScopePointer::new("<T, U>".parse().unwrap());
-    let supertype_of = |parent: &str, child: &str| expr(parent).supertype_of(&expr(child), &scope, &scope);
-    assert_eq!(supertype_of("(T['a']) | Unit", "T['a']"), SupertypeResult::Supertype);
-    assert_eq!(supertype_of("T | Unit", "T"), SupertypeResult::Supertype);
-    assert_eq!(supertype_of("T['a']", "T['b']"), SupertypeResult::Unknown);
-    assert_eq!(supertype_of("T['a']", "U['a']"), SupertypeResult::Unknown);
-    let other_scope = ScopePointer::new("<T>".parse().unwrap());
-    assert_eq!(expr("T['a']").supertype_of(&expr("T['a']"), &scope, &other_scope), SupertypeResult::Unknown);
+    // `T` can be another parameter in another scope.
+    let signature = expr("<P>(P) -> (P | T)");
+    let scope = || ScopePointer::new("<T>".parse().unwrap());
+    let one_scope = scope();
+    assert_eq!(signature.supertype_of(&signature, &one_scope, &one_scope), SupertypeResult::Supertype);
+    assert_eq!(signature.supertype_of(&signature, &one_scope, &scope()), SupertypeResult::Unknown);
 }
