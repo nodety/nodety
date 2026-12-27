@@ -305,8 +305,10 @@ impl<T: Type> Nodety<T> {
             }
 
             // 3
-            if let Some(max) = populated.iter().max() {
-                for port_idx in (ports.ports.len())..=*max.min(&ports.max_len()) {
+            if ports.varg.is_some()
+                && let Some(max) = populated.iter().max()
+            {
+                for port_idx in ports.ports.len()..=*max {
                     if is_required(port_idx) {
                         errors.push(ValidationError {
                             location: GraphLocation::InputPort { node_idx: node_idx.index(), input_idx: port_idx },
