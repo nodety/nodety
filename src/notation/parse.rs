@@ -113,10 +113,7 @@ pub fn ident(input: &str) -> IResult<&str, &str> {
 pub fn parse_type_parameter(input: &str) -> IResult<&str, (LocalParamID, bool)> {
     (
         opt(char('!')),
-        alt((
-            (char('#'), digit1).map(|(_, digits): (char, &str)| LocalParamID(digits.parse().unwrap())),
-            ident.map(|ident| ident.into()),
-        )),
+        alt((preceded(char('#'), digit1).map_res(str::parse).map(LocalParamID), ident.map(|ident| ident.into()))),
     )
         .map(|(skip_infer, id)| (id, skip_infer.is_none()))
         .parse(input)

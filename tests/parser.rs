@@ -1,4 +1,4 @@
-use crate::common::{expr, sig, sig_u};
+use crate::common::{expr, expr_u, sig, sig_u};
 use assert_matches::assert_matches;
 use maplit::btreemap;
 use nodety::demo_type::{DemoType, SIUnit};
@@ -404,4 +404,12 @@ fn test_type_parameters_from_str_display_roundtrip() {
 
     let empty: TypeParameters<DemoType, ParamRef> = "<>".parse().unwrap();
     assert_eq!(empty.to_string(), "<>");
+}
+
+/// Ids are `u32`s.
+#[test]
+fn test_numeric_parameter_id_out_of_range_is_an_error() {
+    assert_eq!(expr_u("#4294967295"), TypeExpr::param(LocalParamID(u32::MAX)));
+    assert!(TypeExpr::<DemoType>::from_str("#4294967296").is_err());
+    assert!(NodeSignature::<DemoType>::from_str("<#4294967296>() -> ()").is_err());
 }
