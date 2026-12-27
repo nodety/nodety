@@ -220,7 +220,7 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
             let mut inferred_in_pass: HashSet<GlobalParameterId<T>> = HashSet::new();
 
             // Candidate picking
-            if !step.allow_uninferred && !break_cycles {
+            if !step.allow_uninferred && (!break_cycles || ignore_hidden) {
                 // Each parameter after those it waits for, so that one pass infers all of them, whatever the order of the
                 // flows. Otherwise a chain of nodes could take a pass over all flows for each of its nodes.
                 let waits_for = params
