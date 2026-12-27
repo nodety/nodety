@@ -410,6 +410,11 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 if let Some((keyof, keyof_scope)) = parent_expr.keyof(&parent_scope) {
                     return keyof.supertype_of_impl::<D, R2>(child, &keyof_scope, &child_scope);
                 }
+                if let TypeExpr::KeyOf(child_expr) = child
+                    && parent_expr.is_equivalent(child_expr, &parent_scope, &child_scope)
+                {
+                    return Ok(());
+                }
                 // A structural bound guarantees these keys, but an eventual subtype may
                 // have more. Use them only to prove membership, never to reject it or
                 // normalize keyof to an exact type during inference.
@@ -864,6 +869,12 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
         TypeExpr::Intersection(a, b) => {
             a.supertype_of_impl::<D, Rc>(child, parent_scope, child_scope)?;
             return b.supertype_of_impl::<D, Rc>(child, parent_scope, child_scope);
+        }
+        TypeExpr::Index { .. } | TypeExpr::Conditional(_) | TypeExpr::Mapped(_) => {
+            let computed = parent.normalize(parent_scope);
+            if std::mem::discriminant(&computed) != std::mem::discriminant(&parent.clone().into_scoped()) {
+                return computed.supertype_of_impl::<D, Rc>(child, parent_scope, child_scope);
+            }
         }
         _ => (),
     }
