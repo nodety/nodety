@@ -42,6 +42,24 @@ fn test_a_deep_chain_infers_in_linear_time() {
     assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
 }
 
+/// Each node of the chain waits for one that was added after it.
+#[test]
+fn test_a_deep_chain_infers_in_linear_time_against_the_order_of_its_nodes() {
+    let n = 800;
+    let mut graph = Nodety::new();
+    let nodes: Vec<_> = (0..n).map(|_| graph.add_node(sig("<X extends {}>(X) -> (X)")).unwrap()).collect();
+    let source = graph.add_node(sig("() -> ({a: Integer, b: String})")).unwrap();
+    let mut prev = source;
+    for &node in nodes.iter().rev() {
+        graph.add_edge(prev, node, Edge { source_port: 0, target_port: 0 }).unwrap();
+        prev = node;
+    }
+    let start = Instant::now();
+    let scopes = graph.infer(&InferenceConfig::default());
+    assert_eq!(graph.validate(&scopes), []);
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+}
+
 #[test]
 #[ignore = "cargo test --release --test inference_scaling -- --ignored --nocapture"]
 fn scaling() {
