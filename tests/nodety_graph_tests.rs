@@ -208,10 +208,14 @@ fn test_validate_generic_closure_with_edges() {
     assert!(errors.is_empty());
 }
 
-/// The bound of the nested signature refers to its own parameter from the source of a mapped type.
+/// The cycle is in the source of a mapped type, or in a signature within it.
 #[test]
 fn test_add_node_with_cyclic_bound_in_a_mapped_type() {
-    let nested = "(<T extends {[K in keyof (T extends Unit ? T : Integer)]: K}>() -> ()) -> ()";
-    let signature: NodeSignature<DemoType> = nested.parse().unwrap();
-    assert!(Nodety::new().add_node(signature).is_err());
+    for signature in [
+        "(<T extends {[K in keyof (T extends Unit ? T : Integer)]: K}>() -> ()) -> ()",
+        "({[K in keyof ((<A extends A>(A) -> (A)) extends (<A extends A>(A) -> (A)) ? Any : Any)]: Any}) -> ()",
+    ] {
+        let signature: NodeSignature<DemoType> = signature.parse().unwrap();
+        assert!(Nodety::new().add_node(signature).is_err());
+    }
 }
