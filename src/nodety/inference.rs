@@ -549,7 +549,7 @@ impl<T: Type> Nodety<T> {
         }
 
         // The order of the flows can decide what a parameter becomes. By their target it doesn't depend on the order of the
-        // edges, and a part of the graph has the same order as the whole.
+        // edges (an input takes only one), and a part of the graph has the same order as the whole.
         flows.sort_by_key(|flow| match flow.target_location {
             FlowTargetLocation::Input { node_idx, input_idx } => (node_idx, input_idx),
             FlowTargetLocation::Effects(node_idx) => (node_idx, usize::MAX),
