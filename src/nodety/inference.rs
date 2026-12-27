@@ -10,11 +10,12 @@ use crate::{
         ScopedTypeExpr, TypeExpr, conditional::Conditional, node_signature::candidate::Candidate, traversal::Variance,
     },
 };
+use petgraph::algo::kosaraju_scc;
 use petgraph::graph::NodeIndex;
 use petgraph::visit::IntoNodeReferences;
 use petgraph::{
     Direction,
-    visit::{EdgeRef, Topo},
+    visit::{EdgeRef, Topo, Walker},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -451,8 +452,8 @@ impl<T: Type> Nodety<T> {
         let mut populated_inputs: HashSet<(NodeIndex, usize)> = HashSet::new();
 
         // Collect flows in topological order so that root nodes get inferred first
-        let mut topo = Topo::new(&self.program);
-        while let Some(node_idx) = topo.next(&self.program) {
+        let node_order = self.topological_order();
+        for &node_idx in &node_order {
             for edge in self.program.edges_directed(node_idx, Direction::Outgoing) {
                 populated_inputs.insert((edge.target(), edge.weight().target_port));
 
@@ -493,8 +494,7 @@ impl<T: Type> Nodety<T> {
         }
 
         // Apply default types for inputs that don't have an edge.
-        let mut topo = Topo::new(&self.program);
-        while let Some(node_idx) = topo.next(&self.program) {
+        for node_idx in node_order {
             let node = &self.program[node_idx];
             for (&input_idx, default_type) in &node.signature.default_input_types {
                 if populated_inputs.contains(&(node_idx, input_idx)) {
@@ -580,6 +580,19 @@ impl<T: Type> Nodety<T> {
             }
         }
         flows
+    }
+
+    /// All nodes, each after the nodes that have an edge to it. Only the nodes of a cycle can come before one of those.
+    fn topological_order(&self) -> Vec<NodeIndex> {
+        // `Topo` ends before the first cycle: it visits neither its nodes nor those after it.
+        let mut order: Vec<NodeIndex> = Topo::new(&self.program).iter(&self.program).collect();
+        if order.len() < self.program.node_count() {
+            let visited: HashSet<NodeIndex> = order.iter().copied().collect();
+            // The strongly connected components come in reverse topological order.
+            let remaining = kosaraju_scc(&self.program).into_iter().rev().flatten();
+            order.extend(remaining.filter(|node_idx| !visited.contains(node_idx)));
+        }
+        order
     }
 }
 
