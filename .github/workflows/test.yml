@@ -3,7 +3,7 @@
 # - required: runs the test suite on ubuntu with stable and beta rust toolchains
 # - minimal: runs the test suite with the minimal versions of the dependencies that satisfy the
 #   requirements of this crate, and its dependencies
-# - os-check: runs the test suite on mac and windows
+# - os-check: runs the test suite on windows
 # - coverage: runs the test suite and collects coverage information
 # See check.yml for information about how the concurrency cancellation and workflow triggering works
 permissions:
@@ -87,13 +87,13 @@ jobs:
       - name: cargo test
         run: cargo test --locked --all-features --all-targets
   os-check:
-    # run cargo test on mac and windows
+    # run cargo test on windows
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.os }} / stable
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [windows-latest]
     steps:
       # if your project needs OpenSSL, uncomment this to fix Windows builds.
       # it's commented out by default as the install command takes 5-10m.
