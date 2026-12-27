@@ -638,7 +638,7 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                 _ => None,
             };
             let child = computed.map_or(Cow::Borrowed(arm), |computed| Cow::Owned(computed.into_scoped()));
-            if covering.iter().any(|cover| cover.supertype_of(&*child, covering_scope, arm_scope).is_supertype()) {
+            if covering.iter().any(|cover| cover.is_supertype_of(&*child, covering_scope, arm_scope)) {
                 covered_any = true;
             } else {
                 arms.push(TypeExpr::scope_portal(arm.clone(), ScopePointer::clone(arm_scope)));

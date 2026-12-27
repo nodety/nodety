@@ -69,7 +69,7 @@ impl<T: Type> Candidate<T> {
             // Discard all candidates that are not within the bounds of the parameter.
             // Or that could widen an in the future.
             let fits = |t: &ScopedTypeExpr<T>, scope: &ScopePointer<T>| {
-                bound.supertype_of(t, param_scope, scope).is_supertype() && !t.could_widen(scope)
+                bound.is_supertype_of(t, param_scope, scope) && !t.could_widen(scope)
             };
             candidates.retain_mut(|candidate| {
                 if fits(&candidate.t, &candidate.scope) {
@@ -101,9 +101,10 @@ impl<T: Type> Candidate<T> {
             return Some((best_common_supertype.t.clone(), best_common_supertype.scope.clone()));
         }
         if let Some(common_supertype) = Self::common_supertype(&candidates)
-            && type_param.bound.as_ref().is_none_or(|bound| {
-                bound.supertype_of(&common_supertype, param_scope, &ScopePointer::new_root()).is_supertype()
-            })
+            && type_param
+                .bound
+                .as_ref()
+                .is_none_or(|bound| bound.is_supertype_of(&common_supertype, param_scope, &ScopePointer::new_root()))
         {
             return Some((common_supertype, ScopePointer::new_root()));
         }
@@ -121,9 +122,7 @@ impl<T: Type> Candidate<T> {
     /// Picks the candidate that is a subtype of all others or the intersection of all candidates if it is not never.
     fn pick_meet(candidates: Vec<Candidate<T>>) -> Option<(ScopedTypeExpr<T>, ScopePointer<T>)> {
         let common_subtype = candidates.iter().find(|candidate| {
-            candidates
-                .iter()
-                .all(|other| other.t.supertype_of(&candidate.t, &other.scope, &candidate.scope).is_supertype())
+            candidates.iter().all(|other| other.t.is_supertype_of(&candidate.t, &other.scope, &candidate.scope))
         });
         if let Some(common_subtype) = common_subtype {
             return Some((common_subtype.t.clone(), common_subtype.scope.clone()));
@@ -168,7 +167,7 @@ impl<T: Type> Candidate<T> {
                 if candidate_i == test_i {
                     continue;
                 }
-                if !candidate.t.supertype_of(&test.t, &candidate.scope, &test.scope).is_supertype() {
+                if !candidate.t.is_supertype_of(&test.t, &candidate.scope, &test.scope) {
                     supertype_of_all = false;
                     break;
                 }

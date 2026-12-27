@@ -85,6 +85,9 @@ impl<Diagnostics> NoSupertypeReason<Diagnostics> {
 /// [supertype_of_impl] ever needing to widen either side upfront. Diagnostics keep type parameter
 /// references (so they stay printable) but drop scope portals, which makes them serializable.
 pub trait SupertypeDiagnostics<T: Type>: Debug {
+    /// Whether it doesn't matter why the types don't fit, so that a comparison can end at the first misfit.
+    const ANY_REASON: bool = false;
+
     fn new<Rp: AsScopedRef<T>, Rc: AsScopedRef<T>>(
         parent: &TypeExpr<T, Rp>,
         child: &TypeExpr<T, Rc>,
@@ -111,6 +114,36 @@ impl<T: Type> SupertypeDiagnostics<T> for NoSupertypeDiagnostics {
         _reason: Option<NoSupertypeLayerReason>,
     ) -> Self {
         NoSupertypeDiagnostics
+    }
+
+    fn new_empty() -> Self {
+        Self
+    }
+
+    fn add_layer<Rp: AsScopedRef<T>, Rc: AsScopedRef<T>>(
+        self,
+        _parent: &TypeExpr<T, Rp>,
+        _child: &TypeExpr<T, Rc>,
+        _reason: Option<NoSupertypeLayerReason>,
+    ) -> Self {
+        // Discard data
+        self
+    }
+}
+
+/// For [TypeExpr::is_supertype_of].
+#[derive(Debug)]
+struct AnyReason;
+
+impl<T: Type> SupertypeDiagnostics<T> for AnyReason {
+    const ANY_REASON: bool = true;
+
+    fn new<Rp: AsScopedRef<T>, Rc: AsScopedRef<T>>(
+        _parent: &TypeExpr<T, Rp>,
+        _child: &TypeExpr<T, Rc>,
+        _reason: Option<NoSupertypeLayerReason>,
+    ) -> Self {
+        Self
     }
 
     fn new_empty() -> Self {
@@ -272,6 +305,17 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         self.supertype_of_impl::<NoSupertypeDiagnostics, R2>(child, parent_scope, child_scope).into()
     }
 
+    /// Whether [Self::supertype_of] is [SupertypeResult::Supertype]. Doesn't compare further once a part doesn't fit, which
+    /// for nested unions is a multiple of the work at each level.
+    pub(crate) fn is_supertype_of<R2: AsScopedRef<T>>(
+        &self,
+        child: &TypeExpr<T, R2>,
+        parent_scope: &ScopePointer<T>,
+        child_scope: &ScopePointer<T>,
+    ) -> bool {
+        self.supertype_of_impl::<AnyReason, R2>(child, parent_scope, child_scope).is_ok()
+    }
+
     /// Generic over the reference kind of both `self` and `child` independently — see [Self::supertype_of_naive].
     pub fn supertype_of_detailed<R2: AsScopedRef<T>>(
         &self,
@@ -281,7 +325,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
     ) -> SupertypeResult<DetailedSupertypeDiagnostics<T>> {
         // Most types fit, and collecting the diagnostics clones the whole of a union for each of its arms that doesn't fit,
         // even if another one does.
-        if self.supertype_of(child, parent_scope, child_scope).is_supertype() {
+        if self.is_supertype_of(child, parent_scope, child_scope) {
             return SupertypeResult::Supertype;
         }
         self.supertype_of_impl::<DetailedSupertypeDiagnostics<T>, R2>(child, parent_scope, child_scope).into()
@@ -446,6 +490,11 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 parent
                     .supertype_of_impl::<D, ScopedTypeRef<T>>(&index_type, &parent_scope, &index_scope)
                     .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, &child, Some(NoSupertypeLayerReason::Index))))
+            }
+
+            (parent, TypeExpr::Union(child_a, child_b)) if D::ANY_REASON => {
+                parent.supertype_of_impl::<D, R2>(child_a, &parent_scope, &child_scope)?;
+                parent.supertype_of_impl::<D, R2>(child_b, &parent_scope, &child_scope)
             }
 
             // self must be a supertype of both child_a and child_b.
