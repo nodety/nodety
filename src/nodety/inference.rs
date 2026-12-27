@@ -193,15 +193,18 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                     flows_of[index].push(flow_idx);
                 }
             }
-            for (_, candidates) in &mut all_candidates {
-                Candidate::drop_union_branch_duplicates(candidates);
-            }
             let awaited: HashMap<_, HashSet<_>> = all_candidates
                 .iter()
                 .map(|(id, candidates)| {
                     (id.clone(), candidates.iter().flat_map(|c| awaited_params(c, &node_scopes, config)).collect())
                 })
                 .collect();
+            // What flows into each parameter so far, for the parameters of a cycle that wait for it.
+            let lower_bounds: HashMap<_, _> = if break_cycles && config.respect_variance {
+                all_candidates.iter().cloned().collect()
+            } else {
+                HashMap::new()
+            };
             let mut progress = false;
             // The parameters this pass inferred. Candidates that waited for one of them were collected before it got
             // inferred, so they are stale (e.g. a union's covered arms couldn't be subtracted yet): they get collected
@@ -245,10 +248,17 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                         .filter(|(id, _)| *id == global_id)
                         .flat_map(|(_, candidates)| candidates)
                         .collect();
-                    Candidate::drop_union_branch_duplicates(&mut candidates);
                 }
 
-                candidates.retain(|candidate| !depends_on(candidate, &global_id));
+                // Only an arm that flows into the parameter is a bound on its own. One the parameter flows into, or one of a
+                // template, must not be picked before the whole union is known.
+                let (flowing_in, mut others): (Vec<_>, Vec<_>) = candidates
+                    .into_iter()
+                    .partition(|candidate| config.respect_variance && candidate.variance == Variance::Covariant);
+                Candidate::drop_union_branch_duplicates(&mut others);
+                candidates = flowing_in;
+                candidates.append(&mut others);
+                retain_arms(&mut candidates, config, |candidate| !depends_on(candidate, &global_id));
                 if !step.allow_uninferred {
                     // Picking from only the inferred candidates would commit the param to a partial view of its flows.
                     // Once the pending candidates get inferred, they might not fit the picked type anymore.
@@ -261,8 +271,13 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                     {
                         continue;
                     }
-                    candidates.retain(|candidate| !candidate.t.contains_uninferred(&candidate.scope));
+                    add_bounds_in_cycle(&mut candidates, &global_id, &lower_bounds);
+                    retain_arms(&mut candidates, config, |candidate| {
+                        !candidate.t.contains_uninferred(&candidate.scope)
+                    });
                 }
+                // Not before: a union that is no candidate must not take one that equals an arm of it with it.
+                Candidate::drop_union_branch_duplicates(&mut candidates);
                 // Candidates that flow into the parameter are lower bounds, those it flows into upper bounds. The
                 // parameter is picked from the lower bounds if it has any, so that a bound from the other side (like
                 // the input of a closure) doesn't widen it.
@@ -389,6 +404,66 @@ fn depends_on<T: Type>(candidate: &Candidate<T>, param: &GlobalParameterId<T>) -
     let mut depends = false;
     candidate.t.visit_referenced_params(&candidate.scope, Follow::Bounds, &mut |id| depends |= id == Some(param));
     depends
+}
+
+/// Keeps the candidates `keep` accepts. Of a union that flows into the parameter, each arm does so too: it keeps those
+/// arms, so that `T` gets `String` from `T | String`.
+fn retain_arms<T: Type>(
+    candidates: &mut Vec<Candidate<T>>,
+    config: &InferenceConfig<T>,
+    keep: impl Fn(&Candidate<T>) -> bool,
+) {
+    let mut kept = Vec::new();
+    for candidate in candidates.drain(..) {
+        if keep(&candidate) {
+            kept.push(candidate);
+        } else if config.respect_variance && candidate.variance == Variance::Covariant {
+            candidate.t.traverse_union_non_context_sensitive(&mut |arm| {
+                let arm = Candidate { t: arm.clone(), ..candidate.clone() };
+                if keep(&arm) {
+                    kept.push(arm);
+                }
+            });
+        }
+    }
+    *candidates = kept;
+}
+
+/// Adds what flows into `param` through other parameters that aren't inferred yet: with `X` as a candidate for `T` and
+/// `String` as one for `X`, `T` gets the `String` too. `T` is inferred first where the two wait for each other, and
+/// `X` would no longer fit.
+fn add_bounds_in_cycle<T: Type>(
+    candidates: &mut Vec<Candidate<T>>,
+    param: &GlobalParameterId<T>,
+    lower_bounds: &HashMap<GlobalParameterId<T>, Vec<Candidate<T>>>,
+) {
+    let flows_in = |candidate: &&Candidate<T>| candidate.variance == Variance::Covariant;
+    let mut visited = HashSet::from([param.clone()]);
+    let mut pending: Vec<_> = candidates.iter().filter(flows_in).cloned().collect();
+    while let Some(candidate) = pending.pop() {
+        candidate.t.traverse_union(&candidate.scope, &mut |arm, scope| {
+            let Some(param) = arm.as_param() else { return };
+            let Some(scope) = scope.lookup_scope(&param.param_id) else { return };
+            let id = GlobalParameterId { scope, local_id: param.param_id };
+            if !visited.insert(id.clone()) {
+                return;
+            }
+            for bound in lower_bounds.get(&id).into_iter().flatten().filter(flows_in) {
+                pending.push(bound.clone());
+                let is_known = bound.t.as_param().is_none() || !bound.t.contains_uninferred(&bound.scope);
+                // Each type once: many parameters of a cycle can get the same one. The scope only matters for a type with
+                // parameters.
+                let is_same = |other: &Candidate<T>| {
+                    other.t == bound.t
+                        && other.variance == bound.variance
+                        && (other.scope == bound.scope || !bound.t.contains_type_param())
+                };
+                if is_known && !candidates.iter().any(is_same) {
+                    candidates.push(bound.clone());
+                }
+            }
+        });
+    }
 }
 
 /// Tests if `from` waits for `to`, directly or through other uninferred parameters.
