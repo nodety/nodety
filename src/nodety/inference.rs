@@ -263,13 +263,15 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                 else {
                     continue;
                 };
-                // A fully inferred candidate is stored normalized. Otherwise it stays a reference to the type of the
-                // node before, and resolving a type n nodes deep walks all n scopes before it, on every access.
-                let picked_candidate_type = if picked_candidate_type.contains_uninferred(&picked_candidate_scope) {
-                    picked_candidate_type
-                } else {
-                    picked_candidate_type.normalize(&picked_candidate_scope)
-                };
+                // A fully inferred candidate is stored normalized, a reference to an inferred parameter as the type of that
+                // one. Otherwise it stays a reference to the type of the node before, and resolving a type n nodes deep
+                // walks all n scopes before it, on every access.
+                let (picked_candidate_type, picked_candidate_scope) =
+                    if picked_candidate_type.contains_uninferred(&picked_candidate_scope) {
+                        resolve_references(picked_candidate_type, picked_candidate_scope)
+                    } else {
+                        (picked_candidate_type.normalize(&picked_candidate_scope), picked_candidate_scope)
+                    };
                 if param_scope.infer(&global_id.local_id, picked_candidate_type, picked_candidate_scope).is_ok() {
                     // println!("inferred {:?} = {:#?}", global_id.local_id, picked_candidate.t);
                     inferred_in_pass.insert(global_id.clone());
@@ -381,6 +383,17 @@ fn awaits_transitively<T: Type>(
         }
     }
     false
+}
+
+/// Follows `t` to the type it stands for while it is only a reference to an inferred parameter.
+fn resolve_references<T: Type>(
+    mut t: ScopedTypeExpr<T>,
+    mut scope: ScopePointer<T>,
+) -> (ScopedTypeExpr<T>, ScopePointer<T>) {
+    while let Some(inferred) = t.as_param().and_then(|param| scope.lookup_inferred(&param.param_id)) {
+        (t, scope) = inferred;
+    }
+    (t, scope)
 }
 
 impl<T: Type> Nodety<T> {

@@ -1,6 +1,7 @@
 //! How inference time grows with the depth of the graph: a chain of n generic nodes vs. n parallel ones.
 use nodety::{
-    Nodety, demo_type::DemoType, inference::InferenceConfig, nodety::Edge, type_expr::node_signature::NodeSignature,
+    Nodety, TypeExpr, demo_type::DemoType, inference::InferenceConfig, nodety::Edge,
+    type_expr::node_signature::NodeSignature,
 };
 use std::str::FromStr;
 use std::time::Instant;
@@ -68,5 +69,24 @@ fn test_an_empty_record_fits_a_record_of_optional_fields_after_a_generic_node() 
     nodety.add_edge(source, generic, Edge { source_port: 0, target_port: 0 }).unwrap();
     nodety.add_edge(generic, target, Edge { source_port: 0, target_port: 0 }).unwrap();
     let scopes = nodety.infer(&InferenceConfig::default());
+    assert_eq!(nodety.validate(&scopes), []);
+}
+
+/// Without a type to infer, each parameter of a chain refers to the one of its source, not to the one of the node
+/// before: resolving it through all nodes before it made validating a chain of 800 take 4.8 s in release.
+#[test]
+fn test_uninferred_parameters_refer_to_their_source() {
+    let mut nodety = Nodety::new();
+    let source = nodety.add_node(sig("<X>() -> (X)")).unwrap();
+    let mut prev = source;
+    for _ in 0..5 {
+        let node = nodety.add_node(sig("<X>(X) -> (X)")).unwrap();
+        nodety.add_edge(prev, node, Edge { source_port: 0, target_port: 0 }).unwrap();
+        prev = node;
+    }
+    let scopes = nodety.infer(&InferenceConfig::default());
+    for (_, scope) in scopes.iter().filter(|(node_idx, _)| **node_idx != source) {
+        assert_eq!(scope.lookup_inferred(&"X".into()), Some((TypeExpr::param("X"), scopes[&source].clone())));
+    }
     assert_eq!(nodety.validate(&scopes), []);
 }
