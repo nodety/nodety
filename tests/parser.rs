@@ -1,4 +1,4 @@
-use crate::common::{expr, sig, sig_u};
+use crate::common::{expr, expr_u, sig, sig_u};
 use assert_matches::assert_matches;
 use maplit::btreemap;
 use nodety::demo_type::{DemoType, SIUnit};
@@ -404,4 +404,16 @@ fn test_type_parameters_from_str_display_roundtrip() {
 
     let empty: TypeParameters<DemoType, ParamRef> = "<>".parse().unwrap();
     assert_eq!(empty.to_string(), "<>");
+}
+
+/// Every level used to parse its content 6 times (12 times for brackets), so this never finished.
+#[test]
+fn test_deeply_nested_types_parse() {
+    let nested = |open: &str, close: &str| format!("{}Integer{}", open.repeat(20), close.repeat(20));
+    for notation in [nested("{a: ", "}"), nested("Array<", ">"), nested("(", ") -> ()")] {
+        assert_eq!(notation, expr_u(&notation).to_string());
+    }
+    assert_eq!(expr_u("Integer"), expr_u(&nested("(", ")")));
+    // Also where the nesting ends in an error.
+    assert!(TypeExpr::<DemoType>::from_str(&nested("(", "|)")).is_err());
 }
