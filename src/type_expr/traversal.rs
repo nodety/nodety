@@ -65,6 +65,9 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
     /// defined outside of `self`. References to the key of a mapped type are left out.
     ///
     /// Evaluates nothing, so it needs no scope and also ends if parameters are bound by themselves.
+    ///
+    /// Not [Self::traverse_mut] on a clone, which would be shorter: it runs all through inference, which then takes 6 to
+    /// 10 % longer.
     pub(crate) fn visit_written_params(&self, visit: &mut impl FnMut(&ParamRef, bool)) {
         self.visit_params_defined_by(&mut Vec::new(), &ScopePointer::new_root(), visit);
     }
