@@ -44,6 +44,7 @@ fn test_parameter_is_inferred_from_the_result_of_an_operation() {
             ..Default::default()
         })
         .unwrap();
+
     graph.add_edge(source, target, Edge { source_port: 0, target_port: 0 }).unwrap();
 
     let scopes = graph.infer(&InferenceConfig::default());
