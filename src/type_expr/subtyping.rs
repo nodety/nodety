@@ -429,61 +429,27 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 keys.supertype_of_impl::<D, R2>(child, &keys_scope, &child_scope).map_err(|_| Unknown)
             }
 
-            (parent, child @ TypeExpr::KeyOf(child_expr)) => {
-                let Some((keyof, keyof_scope)) = child_expr.keyof(&child_scope) else {
-                    return computed_over_rigid_supertype_of::<T, D, R, R2>(parent, child, &parent_scope, &child_scope);
-                };
-                parent.supertype_of_impl::<D, ScopedTypeRef<T>>(&keyof, &parent_scope, &keyof_scope).map_err(|e| {
-                    e.map_unrelated(|d| d.add_layer(parent, child, Some(NoSupertypeLayerReason::UnknownTypeParam)))
-                })
-            }
-
             // A child that computes to another type, possibly a union, is computed before a union parent splits into
             // its arms: `'a' | 'b'` is a supertype of a child that computes to `'a' | 'b'`, but neither arm alone is.
-            (parent, TypeExpr::Intersection(child_a, child_b)) => {
-                let Some((intersection, intersection_scope)) =
-                    TypeExpr::intersection(child_a, child_b, &child_scope, &child_scope)
-                else {
-                    return computed_over_rigid_supertype_of::<T, D, R, R2>(
-                        parent,
-                        child.as_ref(),
-                        &parent_scope,
-                        &child_scope,
-                    );
+            (
+                parent,
+                child @ (TypeExpr::KeyOf(_)
+                | TypeExpr::Intersection(..)
+                | TypeExpr::Conditional(_)
+                | TypeExpr::Mapped(_)
+                | TypeExpr::Index { .. }),
+            ) => {
+                let Some((computed, computed_scope)) = child.computed(&child_scope) else {
+                    return computed_over_rigid_supertype_of::<T, D, R, R2>(parent, child, &parent_scope, &child_scope);
                 };
-                parent
-                    .supertype_of_impl::<D, ScopedTypeRef<T>>(&intersection, &parent_scope, &intersection_scope)
-                    .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, &child, None)))
-            }
-
-            (parent, TypeExpr::Conditional(conditional)) => match conditional.distribute(&child_scope) {
-                Some(branch) => parent.supertype_of_impl::<D, ScopedTypeRef<T>>(&branch, &parent_scope, &child_scope),
-                None => {
-                    computed_over_rigid_supertype_of::<T, D, R, R2>(parent, child.as_ref(), &parent_scope, &child_scope)
-                }
-            },
-
-            (parent, TypeExpr::Mapped(mapped)) => match mapped.evaluate(&child_scope) {
-                Some(evaluated) => {
-                    parent.supertype_of_impl::<D, ScopedTypeRef<T>>(&evaluated, &parent_scope, &child_scope)
-                }
-                None => {
-                    computed_over_rigid_supertype_of::<T, D, R, R2>(parent, child.as_ref(), &parent_scope, &child_scope)
-                }
-            },
-
-            (parent, TypeExpr::Index { expr, index }) => {
-                let Some((index_type, index_scope)) = expr.index(index, &child_scope, &child_scope) else {
-                    return computed_over_rigid_supertype_of::<T, D, R, R2>(
-                        parent,
-                        child.as_ref(),
-                        &parent_scope,
-                        &child_scope,
-                    );
+                let result = parent.supertype_of_impl::<D, ScopedTypeRef<T>>(&computed, &parent_scope, &computed_scope);
+                let reason = match child {
+                    TypeExpr::KeyOf(_) => Some(NoSupertypeLayerReason::UnknownTypeParam),
+                    TypeExpr::Index { .. } => Some(NoSupertypeLayerReason::Index),
+                    TypeExpr::Intersection(..) => None,
+                    _ => return result,
                 };
-                parent
-                    .supertype_of_impl::<D, ScopedTypeRef<T>>(&index_type, &parent_scope, &index_scope)
-                    .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, &child, Some(NoSupertypeLayerReason::Index))))
+                result.map_err(|e| e.map_unrelated(|d| d.add_layer(parent, child, reason)))
             }
 
             // self must be a supertype of both child_a and child_b.
@@ -539,15 +505,10 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     .map_err(|e| e.map_unrelated(|d| d.add_layer(self, child, None)))
             }
 
-            (TypeExpr::Conditional(conditional), child) => conditional
-                .distribute(&parent_scope)
-                .ok_or(Unknown)?
-                .supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope),
-
-            (TypeExpr::Mapped(mapped), child) => mapped
-                .evaluate(&parent_scope)
-                .ok_or(Unknown)?
-                .supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope),
+            (parent @ (TypeExpr::Conditional(_) | TypeExpr::Mapped(_)), child) => {
+                let (computed, computed_scope) = parent.computed(&parent_scope).ok_or(Unknown)?;
+                computed.supertype_of_impl::<D, R2>(child, &computed_scope, &child_scope)
+            }
 
             (parent @ TypeExpr::NodeSignature(parent_sig), child @ TypeExpr::NodeSignature(child_sig)) => {
                 // Inputs: parent (interface) with varg cannot be supertype of child (impl) when child
@@ -950,42 +911,34 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
     };
     let parent_sides = intersection_sides(parent, parent_scope);
     for (side, side_scope) in &parent_sides {
-        match side {
-            // One side of the child alone doesn't tell: `{b: Unit}` takes a side without the field `b`, but not the
-            // intersection if another side has it.
+        let is_plain = matches!(
+            side,
             TypeExpr::Constructor { .. }
-            | TypeExpr::Type(_)
-            | TypeExpr::NodeSignature(_)
-            | TypeExpr::PortTypes(_)
-            | TypeExpr::Any
-            | TypeExpr::Never => (),
-            TypeExpr::Ref(_) => {
-                if child_sides.iter().any(|(own, scope)| side.supertype_of(own, side_scope, scope).is_supertype()) {
-                    continue;
-                }
-            }
-            // Its arms or what it computes to.
-            side if parent_sides.len() > 1 => {
-                side.supertype_of_impl::<D, Rc>(child, side_scope, child_scope)?;
-                continue;
-            }
-            side => {
-                let computes_later = !matches!(side, TypeExpr::Union(..) | TypeExpr::Bounded { .. });
-                if computes_later
-                    && child_sides.iter().any(|(own, scope)| side.supertype_of(own, side_scope, scope).is_supertype())
-                {
-                    continue;
-                }
-            }
+                | TypeExpr::Type(_)
+                | TypeExpr::NodeSignature(_)
+                | TypeExpr::PortTypes(_)
+                | TypeExpr::Any
+                | TypeExpr::Never
+        );
+        // Its arms or what it computes to.
+        if parent_sides.len() > 1 && !is_plain && !matches!(side, TypeExpr::Ref(_)) {
+            side.supertype_of_impl::<D, Rc>(child, side_scope, child_scope)?;
+            continue;
         }
-        let mut result = Err(Unknown);
-        for (widened, widened_scope) in &widened {
-            result = side.supertype_of_impl::<D, ScopedTypeRef<T>>(widened, side_scope, widened_scope);
-            if result.is_ok() {
-                break;
-            }
+        // One side of the child alone doesn't tell for a plain type: `{b: Unit}` takes a side without the field `b`, but
+        // not the intersection if another side has it.
+        if !is_plain
+            && !matches!(side, TypeExpr::Union(..) | TypeExpr::Bounded { .. })
+            && child_sides.iter().any(|(own, scope)| side.supertype_of(own, side_scope, scope).is_supertype())
+        {
+            continue;
         }
-        result.map_err(|e| e.map_unrelated(|d| d.add_layer(side, child, None)))?;
+        widened
+            .iter()
+            .fold(Err(Unknown), |result, (widened, widened_scope)| {
+                result.or_else(|_| side.supertype_of_impl::<D, ScopedTypeRef<T>>(widened, side_scope, widened_scope))
+            })
+            .map_err(|e| e.map_unrelated(|d| d.add_layer(side, child, None)))?;
     }
     Ok(())
 }
