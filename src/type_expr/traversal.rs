@@ -289,7 +289,12 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                 Some(evaluated) => evaluated.traverse(&scope, walker, is_top_level_union),
                 None => {
                     mapped.source.traverse(&scope, walker, false);
-                    mapped.value.traverse(&mapped.value_scope(&scope, None), walker, false);
+                    // Only a rigid parameter keeps the source from being computed, so the key stays unknown too.
+                    let value_scope = match mapped.source.contains_uninferred(&scope) {
+                        true => mapped.value_scope(&scope, None),
+                        false => mapped.rigid_value_scope(&scope),
+                    };
+                    mapped.value.traverse(&value_scope, walker, false);
                 }
             },
 
