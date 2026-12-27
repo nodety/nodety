@@ -25,6 +25,13 @@ pub struct RigidRef<T: Type> {
     scope: ScopePointer<T>,
 }
 
+/// Whether the rigid parameters in the fields of a constructor are replaced by their bounds, too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WidenedFields {
+    Keep,
+    Widen,
+}
+
 /// An expression over rigid parameters, see [RigidRef].
 pub type RigidTypeExpr<T> = TypeExpr<T, RigidRef<T>>;
 
@@ -186,29 +193,34 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 
     /// `self` with its rigid parameters replaced by their bounds: what they are as a child. Only where a wider part
     /// makes `self` wider, so not in a signature or a `L..U`.
-    pub(crate) fn widen_rigid_parameters(&self, scope: &ScopePointer<T>) -> ScopedTypeExpr<T> {
+    pub(crate) fn widen_rigid_parameters(&self, scope: &ScopePointer<T>, fields: WidenedFields) -> ScopedTypeExpr<T> {
         match self {
             Self::Ref(r) => match r.view() {
                 ScopedRefView::Param(param) => match scope.lookup(&param.param_id) {
                     Some((var, param_scope)) if var.is_rigid() || var.is_inferred() => {
                         let (boundary, boundary_scope) = var.get_boundary(param_scope);
-                        TypeExpr::scope_portal(boundary.widen_rigid_parameters(&boundary_scope), boundary_scope)
+                        TypeExpr::scope_portal(boundary.widen_rigid_parameters(&boundary_scope, fields), boundary_scope)
                     }
                     _ => self.clone().into_scoped(),
                 },
                 ScopedRefView::ScopedExpr { expr, scope } => {
-                    TypeExpr::scope_portal(expr.widen_rigid_parameters(scope), ScopePointer::clone(scope))
+                    TypeExpr::scope_portal(expr.widen_rigid_parameters(scope, fields), ScopePointer::clone(scope))
                 }
             },
-            Self::Union(a, b) => a.widen_rigid_parameters(scope).union_with(b.widen_rigid_parameters(scope)),
-            Self::Intersection(a, b) => {
-                a.widen_rigid_parameters(scope).intersection_with(b.widen_rigid_parameters(scope))
+            Self::Union(a, b) => {
+                a.widen_rigid_parameters(scope, fields).union_with(b.widen_rigid_parameters(scope, fields))
             }
-            Self::Constructor { inner, parameters } => TypeExpr::Constructor {
+            Self::Intersection(a, b) => {
+                a.widen_rigid_parameters(scope, fields).intersection_with(b.widen_rigid_parameters(scope, fields))
+            }
+            Self::Constructor { inner, parameters } if fields == WidenedFields::Widen => TypeExpr::Constructor {
                 inner: inner.clone(),
-                parameters: parameters.iter().map(|(k, v)| (k.clone(), v.widen_rigid_parameters(scope))).collect(),
+                parameters: parameters
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.widen_rigid_parameters(scope, fields)))
+                    .collect(),
             },
-            Self::Mapped(mapped) => mapped.widen_rigid_source(scope).into(),
+            Self::Mapped(mapped) => mapped.widen_rigid_source(scope, fields).into(),
             _ => self.clone().into_scoped(),
         }
     }
@@ -216,10 +228,14 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 
 impl<T: Type, R: AsScopedRef<T>> Mapped<T, R> {
     /// `self` over the bounds of the rigid parameters in `source`. It has fewer fields, so it is wider.
-    pub(crate) fn widen_rigid_source(&self, scope: &ScopePointer<T>) -> Mapped<T, ScopedTypeRef<T>> {
+    pub(crate) fn widen_rigid_source(
+        &self,
+        scope: &ScopePointer<T>,
+        fields: WidenedFields,
+    ) -> Mapped<T, ScopedTypeRef<T>> {
         Mapped {
             key_param: self.key_param,
-            source: self.source.widen_rigid_parameters(scope),
+            source: self.source.widen_rigid_parameters(scope, fields),
             value: self.value.clone().into_scoped(),
         }
     }
