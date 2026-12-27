@@ -1,6 +1,6 @@
 //! Validation of node graphs and type checking.
-use crate::nodety::Nodety;
 use crate::nodety::inference::Scopes;
+use crate::nodety::{Edge, Nodety};
 use crate::scope::{GlobalParameterId, ScopePointer};
 use crate::r#type::Type;
 use crate::type_expr::{
@@ -151,111 +151,65 @@ impl<T: Type> Nodety<T> {
     fn validate_types(&self, scopes: &Scopes<T>) -> Vec<ValidationError<T>> {
         let mut errors = Vec::new();
         let mut populated: HashSet<(NodeIndex, usize)> = HashSet::new();
-        // Validate edges
         for edge in self.program.edge_references() {
             populated.insert((edge.target(), edge.weight().target_port));
-
-            let Some(source_scope) = scopes.get(&edge.source()) else {
-                errors.push(ValidationError {
-                    location: GraphLocation::Edge(edge.id().index()),
-                    kind: ValidationErrorKind::InsufficientlyInferredTypes,
-                });
-                continue;
-            };
-            let Some(target_scope) = scopes.get(&edge.target()) else {
-                errors.push(ValidationError {
-                    location: GraphLocation::Edge(edge.id().index()),
-                    kind: ValidationErrorKind::InsufficientlyInferredTypes,
-                });
-                continue;
-            };
-
-            let source_node = &self.program[edge.source()];
-            let target_node = &self.program[edge.target()];
-
-            // inputs and outputs have to get normalized first in case they are type params
-
-            let source_outputs_scoped = source_node.signature.outputs.clone().into_scoped();
-
-            let Some(source_ports) = source_outputs_scoped.get_port_types(source_scope) else {
-                errors.push(ValidationError {
-                    location: GraphLocation::Edge(edge.id().index()),
-                    kind: ValidationErrorKind::NonPortTypesIO,
-                });
-                continue;
-            };
-            let Some(source_port) = source_ports.get_port_type(edge.weight().source_port) else {
-                errors.push(ValidationError {
-                    location: GraphLocation::Edge(edge.id().index()),
-                    kind: ValidationErrorKind::EdgeHasNoSourceOutput,
-                });
-                continue;
-            };
-            // No matching input ports are ignored here!
-            let target_inputs_scoped = target_node.signature.inputs.clone().into_scoped();
-            let Some(target_ports) = target_inputs_scoped.get_port_types(target_scope) else {
-                errors.push(ValidationError {
-                    location: GraphLocation::Edge(edge.id().index()),
-                    kind: ValidationErrorKind::NonPortTypesIO,
-                });
-                continue;
-            };
-            let Some(target_port) = target_ports.get_port_type(edge.weight().target_port) else { continue };
-
-            match target_port.supertype_of_detailed(source_port, target_scope, source_scope) {
-                SupertypeResult::Supertype => (),
-                SupertypeResult::Unrelated(d) => errors.push(ValidationError {
-                    location: GraphLocation::Edge(edge.id().index()),
-                    kind: ValidationErrorKind::TypeMismatch(d),
-                }),
-                SupertypeResult::Unknown => errors.push(ValidationError {
-                    location: GraphLocation::Edge(edge.id().index()),
-                    kind: unknown_flow_error(target_port, source_port, target_scope, source_scope),
-                }),
+            if let Err(kind) = self.validate_edge(edge.source(), edge.target(), edge.weight(), scopes) {
+                errors.push(ValidationError { location: GraphLocation::Edge(edge.id().index()), kind });
             }
         }
-        // Validate default types
         for (node_idx, node) in self.program.node_references() {
-            for (input_idx, default_type) in &node.signature.default_input_types {
-                if populated.contains(&(node_idx, *input_idx)) {
+            for (&input_idx, default_type) in &node.signature.default_input_types {
+                if populated.contains(&(node_idx, input_idx)) {
                     continue;
                 }
-
-                let TypeExpr::PortTypes(ports) = &node.signature.inputs else {
-                    errors.push(ValidationError {
-                        location: GraphLocation::InputPort { node_idx: node_idx.index(), input_idx: *input_idx },
-                        kind: ValidationErrorKind::NonPortTypesIO,
-                    });
-                    continue;
-                };
-                let Some(port_type) = ports.get_port_type(*input_idx) else {
-                    continue;
-                };
-
-                let Some(scope) = scopes.get(&node_idx) else {
-                    errors.push(ValidationError {
-                        location: GraphLocation::InputPort { input_idx: *input_idx, node_idx: node_idx.index() },
-                        kind: ValidationErrorKind::InsufficientlyInferredTypes,
-                    });
-                    continue;
-                };
-
-                let port_type = port_type.clone().into_scoped();
-                let default_type = default_type.clone().into_scoped();
-                match port_type.supertype_of_detailed(&default_type, scope, scope) {
-                    SupertypeResult::Supertype => (), // all ok
-                    SupertypeResult::Unrelated(d) => errors.push(ValidationError {
-                        location: GraphLocation::InputPort { node_idx: node_idx.index(), input_idx: *input_idx },
-                        kind: ValidationErrorKind::TypeMismatch(d),
-                    }),
-                    SupertypeResult::Unknown => errors.push(ValidationError {
-                        location: GraphLocation::InputPort { node_idx: node_idx.index(), input_idx: *input_idx },
-                        kind: unknown_flow_error(&port_type, &default_type, scope, scope),
-                    }),
+                if let Err(kind) = self.validate_default_type(node_idx, input_idx, default_type, scopes) {
+                    let location = GraphLocation::InputPort { node_idx: node_idx.index(), input_idx };
+                    errors.push(ValidationError { location, kind });
                 }
             }
         }
         errors
+    }
+
+    /// An edge to an input that doesn't exist is valid.
+    fn validate_edge(
+        &self,
+        source: NodeIndex,
+        target: NodeIndex,
+        edge: &Edge,
+        scopes: &Scopes<T>,
+    ) -> Result<(), ValidationErrorKind<T>> {
+        let (Some(source_scope), Some(target_scope)) = (scopes.get(&source), scopes.get(&target)) else {
+            return Err(ValidationErrorKind::InsufficientlyInferredTypes);
+        };
+
+        // inputs and outputs have to get normalized first in case they are type params
+        let outputs = self.program[source].signature.outputs.clone().into_scoped();
+        let source_ports = outputs.get_port_types(source_scope).ok_or(ValidationErrorKind::NonPortTypesIO)?;
+        let source_port =
+            source_ports.get_port_type(edge.source_port).ok_or(ValidationErrorKind::EdgeHasNoSourceOutput)?;
+
+        let inputs = self.program[target].signature.inputs.clone().into_scoped();
+        let target_ports = inputs.get_port_types(target_scope).ok_or(ValidationErrorKind::NonPortTypesIO)?;
+        let Some(target_port) = target_ports.get_port_type(edge.target_port) else { return Ok(()) };
+
+        validate_flow(target_port, source_port, target_scope, source_scope)
+    }
+
+    /// The default type of an input that doesn't exist is valid.
+    fn validate_default_type(
+        &self,
+        node_idx: NodeIndex,
+        input_idx: usize,
+        default_type: &TypeExpr<T>,
+        scopes: &Scopes<T>,
+    ) -> Result<(), ValidationErrorKind<T>> {
+        let TypeExpr::PortTypes(ports) = &self.program[node_idx].signature.inputs else {
+            return Err(ValidationErrorKind::NonPortTypesIO);
+        };
+        let Some(port_type) = ports.get_port_type(input_idx) else { return Ok(()) };
+        let scope = scopes.get(&node_idx).ok_or(ValidationErrorKind::InsufficientlyInferredTypes)?;
+        validate_flow(&port_type.clone().into_scoped(), &default_type.clone().into_scoped(), scope, scope)
     }
 
     /// # Validates
@@ -369,6 +323,20 @@ impl<T: Type> Nodety<T> {
             }
         }
         errors
+    }
+}
+
+/// Checks that `target` is a supertype of `source`.
+fn validate_flow<T: Type>(
+    target: &ScopedTypeExpr<T>,
+    source: &ScopedTypeExpr<T>,
+    target_scope: &ScopePointer<T>,
+    source_scope: &ScopePointer<T>,
+) -> Result<(), ValidationErrorKind<T>> {
+    match target.supertype_of_detailed(source, target_scope, source_scope) {
+        SupertypeResult::Supertype => Ok(()),
+        SupertypeResult::Unrelated(d) => Err(ValidationErrorKind::TypeMismatch(d)),
+        SupertypeResult::Unknown => Err(unknown_flow_error(target, source, target_scope, source_scope)),
     }
 }
 

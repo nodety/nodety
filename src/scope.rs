@@ -224,9 +224,7 @@ impl<T: Type> ScopePointer<T> {
 
     /// Returns the inferred type and scope for a parameter, or `None` if not inferred.
     pub fn lookup_inferred(&self, parameter: &LocalParamID) -> Option<(ScopedTypeExpr<T>, ScopePointer<T>)> {
-        let (RegisteredTypeVar { inferred: ref_cell, .. }, _) = self.lookup(parameter)?;
-        let (inferred, inferred_scope) = ref_cell.borrow().clone()?;
-        Some((inferred, inferred_scope))
+        self.lookup(parameter)?.0.inferred()
     }
 
     /// Returns the effective bound (inferred, bound or Any) for the parameter.
@@ -250,13 +248,8 @@ impl<T: Type> ScopePointer<T> {
         let uninferred = self.uninferred().map(|(gid, _param)| gid).collect::<Vec<_>>();
         for param_id in uninferred {
             let var = self.parameters.get(&param_id).unwrap();
-            let default = if let Some(default) = var.parameter.default.clone() {
-                default
-            } else if let Some(bound) = var.parameter.bound.clone() {
-                bound
-            } else {
-                TypeExpr::Any
-            };
+            let default =
+                var.parameter.default.clone().or_else(|| var.parameter.bound.clone()).unwrap_or(TypeExpr::Any);
             self.infer(&param_id, default, ScopePointer::clone(self)).expect("expected var not to be inferred yet");
             inferred += 1;
         }
@@ -267,10 +260,7 @@ impl<T: Type> ScopePointer<T> {
     }
 
     pub fn lookup_scope(&self, parameter: &LocalParamID) -> Option<ScopePointer<T>> {
-        if self.0.parameters.contains_key(parameter) {
-            return Some(ScopePointer::clone(self));
-        }
-        if let Some(parent) = &self.parent { parent.lookup_scope(parameter) } else { None }
+        self.lookup(parameter).map(|(_, scope)| ScopePointer::clone(scope))
     }
 }
 
@@ -282,9 +272,6 @@ impl<T: Type> Scope<T> {
 
     /// Creates a child scope that inherits from `parent`.
     pub fn new_child(parent: &ScopePointer<T>) -> Self {
-        // if parent.is_inferred(&LocalParamID(0)) {
-        //     panic!("parent scope is inferred");
-        // }
         Self { parameters: HashMap::new(), parent: Some(ScopePointer::clone(parent)) }
     }
 
@@ -331,11 +318,7 @@ impl<T: Type> Scope<T> {
 
     /// Total number of parameters defined in this scope and all ancestors.
     pub fn count_defined(&self) -> usize {
-        if let Some(parent) = &self.parent {
-            parent.count_defined() + self.parameters.len()
-        } else {
-            self.parameters.len()
-        }
+        self.parameters.len() + self.parent.as_ref().map_or(0, |parent| parent.count_defined())
     }
 
     pub fn is_inferred(&self, ident: &LocalParamID) -> bool {

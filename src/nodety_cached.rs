@@ -42,11 +42,7 @@ impl<T: Type> Default for NodetyCached<T> {
 impl<T: Type> NodetyCached<T> {
     /// Creates a new cached nodety with the given inference steps.
     pub fn new(steps: Vec<InferenceStep>) -> Self {
-        Self {
-            nodety: Nodety::new(),
-            config: InferenceConfig { steps, ..Default::default() },
-            cache: RefCell::new(None),
-        }
+        Self::from_nodety(Nodety::new(), steps)
     }
 
     pub fn from_nodety(nodety: Nodety<T>, steps: Vec<InferenceStep>) -> Self {
@@ -55,48 +51,40 @@ impl<T: Type> NodetyCached<T> {
 
     /// Creates a new cached nodety with estimated capacity and the given inference steps.
     pub fn with_capacity(nodes: usize, edges: usize, steps: Vec<InferenceStep>) -> Self {
-        Self {
-            nodety: Nodety::with_capacity(nodes, edges),
-            config: InferenceConfig { steps, ..Default::default() },
-            cache: RefCell::new(None),
-        }
-    }
-
-    fn invalidate_cache(&self) {
-        *self.cache.borrow_mut() = None;
+        Self::from_nodety(Nodety::with_capacity(nodes, edges), steps)
     }
 
     /// Adds a node to the graph.
     pub fn add_node(&mut self, node: impl IntoNode<T>) -> Result<NodeIndex, NodetyError> {
         let result = self.nodety.add_node(node)?;
-        self.invalidate_cache();
+        self.discard_cache();
         Ok(result)
     }
 
     /// Updates the node at `node_id` with new data.
     pub fn update_node(&mut self, node_id: NodeIndex, node: impl IntoNode<T>) -> Result<(), NodetyError> {
         self.nodety.update_node(node_id, node)?;
-        self.invalidate_cache();
+        self.discard_cache();
         Ok(())
     }
 
     /// Removes the node at `node_id` from the graph.
     pub fn remove_node(&mut self, node_id: NodeIndex) -> Result<(), NodetyError> {
         self.nodety.remove_node(node_id)?;
-        self.invalidate_cache();
+        self.discard_cache();
         Ok(())
     }
 
     /// Adds an edge from a source output port to a target input port.
     pub fn add_edge(&mut self, source: NodeIndex, target: NodeIndex, edge: Edge) -> Result<EdgeIndex, NodetyError> {
         let idx = self.nodety.add_edge(source, target, edge)?;
-        self.invalidate_cache();
+        self.discard_cache();
         Ok(idx)
     }
 
     /// Removes an edge and returns it if it existed.
     pub fn remove_edge(&mut self, edge_idx: EdgeIndex) -> Option<Edge> {
-        self.nodety.remove_edge(edge_idx).inspect(|_| self.invalidate_cache())
+        self.nodety.remove_edge(edge_idx).inspect(|_| self.discard_cache())
     }
 
     /// Returns the node at `node_idx`.
@@ -132,13 +120,7 @@ impl<T: Type> NodetyCached<T> {
 
     /// Validates the graph using the inferred types.
     pub fn validate(&self) -> Vec<ValidationError<T>> {
-        if let Some(cached) = self.cache.borrow().as_ref() {
-            return self.nodety.validate(cached);
-        }
-        let scopes = self.nodety.infer(&self.config);
-        let result = self.nodety.validate(&scopes);
-        *self.cache.borrow_mut() = Some(scopes);
-        result
+        self.nodety.validate(&self.infer())
     }
 
     /// TODO: ScopePointer allow interior mutability!!!
