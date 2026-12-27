@@ -120,6 +120,19 @@ fn test_update_node_reparent() {
     assert!(nodety.remove_node(a).is_ok());
 }
 
+/// The signature of an updated node is valid in the scope of its new parent, not in the one of its old parent.
+#[test]
+fn test_update_node_validates_in_the_scope_of_the_new_parent() {
+    let mut nodety = Nodety::<DemoType>::new();
+    let parent = nodety.add_node(sig_u("<T>(T) -> ()")).unwrap();
+    let node = nodety.add_node(sig_u("() -> ()")).unwrap();
+
+    nodety.update_node(node, Node::new_child(sig_u("() -> (T)"), parent)).unwrap();
+
+    let result = nodety.update_node(node, sig_u("() -> (T)"));
+    assert_matches!(result, Err(nodety::nodety::NodetyError::TypeExprValidationError(_)));
+}
+
 #[test]
 fn test_remove_node_with_children_fails() {
     let mut nodety = Nodety::<DemoType>::new();
