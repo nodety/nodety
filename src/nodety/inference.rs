@@ -187,17 +187,13 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
             let mut params: Vec<(ParamCandidates<T>, Vec<usize>)> = Vec::new();
             let mut index_of = HashMap::new();
             for (flow_idx, flow) in flows.iter().enumerate() {
-                for found in flow_candidates(flow, step, config) {
+                for found in flow_candidates(flow, step, config, ignore_hidden) {
                     let index = *index_of.entry(found.id.clone()).or_insert_with(|| {
-                        let param = ParamCandidates { id: found.id, candidates: Vec::new(), hidden_by: Vec::new() };
-                        params.push((param, Vec::new()));
+                        params.push((ParamCandidates::new(found.id.clone()), Vec::new()));
                         params.len() - 1
                     });
                     let (param, param_flows) = &mut params[index];
-                    param.candidates.extend(found.candidates);
-                    if !ignore_hidden {
-                        param.hidden_by.extend(found.hidden_by);
-                    }
+                    param.extend(found);
                     param_flows.push(flow_idx);
                 }
             }
@@ -251,19 +247,12 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                 if awaited.get(&global_id).is_some_and(|ids| ids.iter().any(|id| inferred_in_pass.contains(id)))
                     || param.hidden_by.iter().any(|hidden_by| !hidden_by.t.contains_uninferred(&hidden_by.scope))
                 {
-                    param.candidates.clear();
-                    param.hidden_by.clear();
-                    for &flow_idx in &param_flows {
-                        for found in flow_candidates(&flows[flow_idx], step, config) {
-                            if found.id == global_id {
-                                param.candidates.extend(found.candidates);
-                                param.hidden_by.extend(found.hidden_by);
-                            }
-                        }
-                    }
-                    if ignore_hidden {
-                        param.hidden_by.clear();
-                    }
+                    param = ParamCandidates::new(global_id.clone());
+                    param_flows
+                        .iter()
+                        .flat_map(|&flow_idx| flow_candidates(&flows[flow_idx], step, config, ignore_hidden))
+                        .filter(|found| found.id == global_id)
+                        .for_each(|found| param.extend(found));
                     Candidate::drop_union_branch_duplicates(&mut param.candidates);
                 }
 
@@ -345,11 +334,12 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
 }
 
 /// The candidates `flow` gives in `step`, by parameter in the order they are found, without the parameters
-/// `config` restricts.
+/// `config` restricts. With `ignore_hidden`, they have nothing in `hidden_by`.
 fn flow_candidates<T: Type>(
     flow: &Flow<T>,
     step: &InferenceStep,
     config: &InferenceConfig<T>,
+    ignore_hidden: bool,
 ) -> Vec<ParamCandidates<T>> {
     let mut params = if step.direction == InferenceDirection::Forward {
         flow.target.collect_candidates_in_order(
@@ -372,6 +362,9 @@ fn flow_candidates<T: Type>(
     };
     if let Some(restrictions) = &config.restrictions {
         params.retain(|param| restrictions.contains(&param.id));
+    }
+    if ignore_hidden {
+        params.iter_mut().for_each(|param| param.hidden_by.clear());
     }
     params
 }
