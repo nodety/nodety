@@ -417,3 +417,25 @@ fn test_deeply_nested_types_parse() {
     // Also where the nesting ends in an error.
     assert!(TypeExpr::<DemoType>::from_str(&nested("(", "|)")).is_err());
 }
+
+/// A conditional binds looser than the other expressions, so its parts need no brackets.
+#[test]
+fn test_parts_of_a_conditional() {
+    for (notation, in_brackets) in [
+        ("K extends 'a' ? Boolean : T[K]", "K extends 'a' ? Boolean : (T[K])"),
+        ("T['a'] extends U['b'] ? A | B : C & D", "(T['a']) extends (U['b']) ? (A | B) : (C & D)"),
+        ("A | B extends C | D ? E : F", "(A | B) extends (C | D) ? E : F"),
+        ("A extends B ? C : D extends E ? F : G", "A extends B ? C : (D extends E ? F : G)"),
+        ("A extends B ? C extends D ? E : F : G", "A extends B ? (C extends D ? E : F) : G"),
+        ("Never..A extends B ? C : D | E", "Never..(A extends B ? C : (D | E))"),
+        ("{a: T} extends {} ? T : Never", "({a: T}) extends {} ? T : Never"),
+        ("SI(1, 1) extends AnySI ? T : Never", "(SI(1, 1)) extends AnySI ? T : Never"),
+    ] {
+        assert_eq!(expr_u(notation), expr_u(in_brackets), "{notation}");
+        assert_eq!(expr_u(notation), expr_u(&expr_u(notation).to_string()), "{notation}");
+    }
+    assert_eq!(
+        sig_u("<T extends A | B = C extends D ? E | F : G>() -> ()"),
+        sig_u("<T extends (A | B) = (C extends D ? (E | F) : G)>() -> ()"),
+    );
+}

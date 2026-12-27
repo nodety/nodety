@@ -137,21 +137,28 @@ pub fn parse_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult
     }
 }
 
-/// Parses the first operand only once and then looks at what follows it: trying each kind of expression from the start
-/// would parse the operand once per kind, on every level of nesting.
+/// A conditional or, as its parts are too, an expression that binds tighter.
 fn parse_unbounded_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
-    let (input, first) = parse_atomic_type_expr::<T, R>(input)?;
-
+    let (input, t_test) = parse_operand_type_expr(input)?;
     let conditional = (
-        preceded(ws1(tag("extends")), parse_atomic_type_expr),
-        preceded(ws0(char('?')), parse_atomic_type_expr),
-        preceded(ws0(char(':')), parse_atomic_type_expr),
+        // The whitespace before it is optional, because a record takes the whitespace after it.
+        preceded((multispace0, tag("extends"), multispace1), parse_unbounded_type_expr),
+        preceded(ws0(char('?')), parse_unbounded_type_expr),
+        preceded(ws0(char(':')), parse_unbounded_type_expr),
     )
         .parse(input);
-    if let Ok((input, (t_test_bound, t_then, t_else))) = conditional {
-        let conditional = Conditional { t_test: first, t_test_bound, t_then, t_else, infer: BTreeSet::new() };
-        return Ok((input, conditional.into()));
+    match conditional {
+        Ok((input, (t_test_bound, t_then, t_else))) => {
+            Ok((input, Conditional { t_test, t_test_bound, t_then, t_else, infer: BTreeSet::new() }.into()))
+        }
+        Err(_) => Ok((input, t_test)),
     }
+}
+
+/// Parses the first operand only once and then looks at what follows it: trying each kind of expression from the start
+/// would parse the operand once per kind, on every level of nesting.
+fn parse_operand_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
+    let (input, first) = parse_atomic_type_expr::<T, R>(input)?;
 
     if let Ok((rest, unions)) = many1(preceded(ws0(char('|')), parse_atomic_type_expr)).parse(input) {
         return Ok((rest, unions.into_iter().fold(first, TypeExpr::union_with)));
