@@ -1,6 +1,6 @@
 use crate::{
     Type, TypeExpr,
-    scope::{GlobalParameterId, Scope, ScopePointer, type_parameter::TypeParameter},
+    scope::{GlobalParameterId, Scope, ScopePointer},
     type_expr::{ScopedTypeRef, TypeRef, subtyping::SupertypeResult},
 };
 use std::{borrow::Cow, collections::HashSet};
@@ -73,7 +73,7 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
     /// parameters it references, with `None` for each reference that can't be looked up.
     ///
     /// The parameters a signature within `self` defines, like `P` in `<P>(P) -> (P)`, and the keys of mapped types are
-    /// visited as rigid: they belong to the type and never get inferred.
+    /// left out: they belong to the type and never get inferred.
     ///
     /// Each parameter is visited and each inferred type walked once, so nested inferred types
     /// (`T2 = {a: T1, b: T1}`, `T3 = {a: T2, b: T2}`, ...) take linear instead of exponential time.
@@ -83,34 +83,52 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         visit: &mut impl FnMut(Option<&GlobalParameterId<T>>),
     ) {
         let mut visited = HashSet::new();
+        // The scopes of the signatures and mapped types within the walked types.
+        let mut inner_scopes = HashSet::new();
         let mut pending = vec![(self.clone(), ScopePointer::clone(scope))];
         while let Some((mut expr, expr_scope)) = pending.pop() {
             // `traverse_mut` doesn't follow inferred types, so that each one gets walked only once here.
             expr.traverse_mut(
                 &expr_scope,
                 &mut |expr, traversal_scope, _is_tl_union| {
-                    // Like `traverse`, walk a mapped type as what it evaluates to, so that its key parameter
-                    // doesn't count as referenced.
-                    if let Self::Mapped(mapped) = expr {
-                        match mapped.evaluate(traversal_scope) {
-                            Some(evaluated) => *expr = evaluated,
-                            None => {
-                                let mut value_scope = Scope::new_child(traversal_scope);
-                                value_scope
-                                    .define(mapped.key_param, TypeParameter { rigid: true, ..Default::default() });
-                                let value = std::mem::take(&mut mapped.value);
-                                mapped.value = TypeExpr::scope_portal(value, ScopePointer::new(value_scope));
-                            }
-                        }
+                    // Like `traverse`, walk a mapped type as what it evaluates to.
+                    if let Self::Mapped(mapped) = expr
+                        && let Some(evaluated) = mapped.evaluate(traversal_scope)
+                    {
+                        *expr = evaluated;
                     }
-                    if let Self::NodeSignature(sig) = expr {
-                        sig.parameters.values_mut().for_each(|parameter| parameter.rigid = true);
+                    let mut read_in_inner_scope = |t: &mut Self, scope: &ScopePointer<T>| {
+                        *t = TypeExpr::scope_portal(std::mem::take(t), ScopePointer::clone(scope));
+                        inner_scopes.insert(ScopePointer::clone(scope));
+                    };
+                    match expr {
+                        Self::Mapped(mapped) => {
+                            let scope = mapped.value_scope(traversal_scope, None);
+                            read_in_inner_scope(&mut mapped.value, &scope);
+                        }
+                        Self::NodeSignature(sig) if !sig.parameters.is_empty() => {
+                            let mut scope = Scope::new_child(traversal_scope);
+                            for (ident, param) in &sig.parameters {
+                                scope.define(*ident, param.clone());
+                            }
+                            let scope = ScopePointer::new(scope);
+                            [&mut sig.inputs, &mut sig.outputs, &mut sig.effects, &mut sig.handles]
+                                .into_iter()
+                                .chain(
+                                    sig.parameters.values_mut().flat_map(|p| p.bound.iter_mut().chain(&mut p.default)),
+                                )
+                                .for_each(|t| read_in_inner_scope(t, &scope));
+                        }
+                        _ => (),
                     }
                     let Some(param) = expr.as_param() else { return };
                     let Some(param_scope) = traversal_scope.lookup_scope(&param.param_id) else {
                         visit(None);
                         return;
                     };
+                    if inner_scopes.contains(&param_scope) {
+                        return;
+                    }
                     let id = GlobalParameterId { scope: param_scope, local_id: param.param_id };
                     if !visited.insert(id.clone()) {
                         return;

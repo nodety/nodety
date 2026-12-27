@@ -820,3 +820,18 @@ fn keyof_uses_exact_keys_once_parameter_is_inferred() {
     assert!(keys.supertype_of(&expr("'extra'"), &scope, &scope).is_supertype());
     assert!(matches!(keys.supertype_of(&expr("'missing'"), &scope, &scope), SupertypeResult::Unrelated(_)));
 }
+
+/// `P` is no parameter to infer, but isn't known either: the conditional may still take the branch with `T`.
+#[test]
+fn test_contains_uninferred_next_to_the_parameters_of_a_signature() {
+    let scope = ScopePointer::new("<T>".parse().unwrap());
+    for (signature, contains_uninferred) in [
+        ("<P>(P) -> ({[K in keyof {a: Unit}]: P extends 'a' ? T : Unit})", true),
+        ("<P extends T>(P) -> ()", true),
+        ("<P>(P) -> ({[K in keyof {a: Unit}]: P})", false),
+        ("<P>(P) -> ({[K in keyof P]: K})", false),
+        ("<P, Q extends P>(P) -> (<P>(P) -> (Q))", false),
+    ] {
+        assert_eq!(expr(signature).contains_uninferred(&scope), contains_uninferred, "{signature}");
+    }
+}

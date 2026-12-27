@@ -1,7 +1,8 @@
 use crate::common::{expr, expr_u, graph, sig_u};
 use nodety::{
+    demo_type::DemoType,
     inference::InferenceConfig,
-    scope::{LocalParamID, ScopePointer},
+    scope::{LocalParamID, Scope, ScopePointer},
     type_expr::subtyping::SupertypeResult,
 };
 use petgraph::graph::NodeIndex;
@@ -198,4 +199,20 @@ fn test_mapped_union_fits_a_union_parent() {
     let parent = expr("{a: Array<'a'>} | {b: Array<'b'>}");
     assert!(matches!(parent.supertype_of(&child, &root, &root), SupertypeResult::Supertype));
     assert!(!matches!(expr("{a: Array<'a'>}").supertype_of(&child, &root, &root), SupertypeResult::Supertype));
+}
+
+/// Normalizing doesn't decide anything about the key as long as the source is unknown. A rigid key would: `K` is no
+/// `'a'` then, for good.
+#[test]
+fn test_normalizing_before_the_source_is_known_keeps_the_key_open() {
+    for (mapped, source) in [
+        ("{[K in keyof T]: K extends 'a' ? Boolean : (T[K])}", "{a: Integer, b: String}"),
+        ("{[K in keyof T]: K + 1}", "Array<String>"),
+    ] {
+        let scope = ScopePointer::new("<T>".parse::<Scope<DemoType>>().unwrap());
+        let mapped = expr(mapped);
+        let normalized_early = mapped.normalize(&scope);
+        scope.infer(&"T".into(), expr(source), ScopePointer::new_root()).unwrap();
+        assert_eq!(normalized_early.normalize(&scope), mapped.normalize(&scope));
+    }
 }
