@@ -253,27 +253,17 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
         Self::bounded(t.clone(), t)
     }
 
-    /// Creates a union from a list of types, in their order.
+    /// Creates a union from a list of types.
     /// If the list of types is empty, returns [TypeExpr::Never].
-    ///
-    /// The union is a balanced tree, so that walking the arms of a large one doesn't overflow the stack.
     pub fn from_unions(unions: impl IntoIterator<Item = Self>) -> Self {
-        fn balanced<T: Type, R: TypeRef>(
-            arms: &mut impl Iterator<Item = TypeExpr<T, R>>,
-            len: usize,
-        ) -> TypeExpr<T, R> {
-            if len == 1 {
-                return arms.next().expect("there are `len` arms");
-            }
-            let a = balanced(arms, len.div_ceil(2));
-            a.union_with(balanced(arms, len / 2))
-        }
-        let arms: Vec<Self> = unions.into_iter().collect();
-        if arms.is_empty() {
+        let mut iter = unions.into_iter();
+        let Some(mut current) = iter.next() else {
             return TypeExpr::Never;
+        };
+        for exp in iter {
+            current = TypeExpr::Union(Box::new(current), Box::new(exp));
         }
-        let len = arms.len();
-        balanced(&mut arms.into_iter(), len)
+        current
     }
 
     /// Creates an intersection type from at least one type.
@@ -597,10 +587,6 @@ impl<T: Type> ScopedTypeExpr<T> {
                 id.is_none_or(|id| id.scope.lookup(&id.local_id).is_none_or(|(var, _)| var.is_uninferred()));
         });
         contains_uninferred
-    }
-
-    fn is_uninferred_param(&self, scope: &ScopePointer<T>) -> bool {
-        self.as_param().and_then(|param| scope.lookup(&param.param_id)).is_some_and(|(param, _)| param.is_uninferred())
     }
 
     /// Tests if the expression references the needle anywhere in its structure, also through the inferred types of

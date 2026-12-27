@@ -284,6 +284,15 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                         .for_each(|found| param.extend(found));
                 }
 
+                // Only an arm that flows into the parameter is a bound on its own. One the parameter flows into, or one of a
+                // template, must not be picked before the whole union is known.
+                let (flowing_in, mut others): (Vec<_>, Vec<_>) = param
+                    .candidates
+                    .into_iter()
+                    .partition(|candidate| config.respect_variance && candidate.variance == Variance::Covariant);
+                Candidate::drop_union_branch_duplicates(&mut others);
+                param.candidates = flowing_in;
+                param.candidates.append(&mut others);
                 retain_arms(&mut param.candidates, config, |candidate| !depends_on(candidate, &global_id));
                 param.hidden_by.retain(|hidden_by| !depends_on(hidden_by, &global_id));
                 if !step.allow_uninferred {

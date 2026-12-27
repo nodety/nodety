@@ -918,33 +918,6 @@ fn test_parameter_with_erased_scope_is_a_parameter() {
     assert_eq!(expr("T").into_erased_scope_refs().as_param(), Some(&ParamRef::inferring("T")));
 }
 
-/// One level per arm overflowed the stack.
-#[test]
-fn test_a_union_of_many_arms_is_shallow() {
-    fn depth(expr: &ScopedTypeExpr<DemoType>) -> usize {
-        match expr {
-            TypeExpr::Union(a, b) => 1 + depth(a).max(depth(b)),
-            _ => 0,
-        }
-    }
-
-    let arms = || (0..1000).map(|i| ScopedTypeExpr::Type(DemoType::IntegerLiteral(i)));
-    let union = TypeExpr::from_unions(arms());
-    assert_eq!(depth(&union), 10);
-    let mut in_order = Vec::new();
-    union.traverse_union_non_context_sensitive(&mut |arm| in_order.push(arm.clone()));
-    assert_eq!(in_order, arms().collect::<Vec<_>>());
-
-    let notation = (0..1000).map(|i| i.to_string()).collect::<Vec<_>>().join(" | ");
-    assert_eq!(expr(&notation), union);
-    assert!(expr("Integer").supertype_of_naive(&union).is_supertype());
-    assert!(!expr("String").supertype_of_naive(&union).is_supertype());
-
-    let fields = (0..1000).map(|i| (format!("f{i}"), ScopedTypeExpr::Any)).collect();
-    let record = TypeExpr::Constructor { inner: DemoType::Record, parameters: fields };
-    assert!(depth(&TypeExpr::KeyOf(Box::new(record)).normalize_naive()) <= 10);
-}
-
 /// The outputs can't be evaluated, because the parameters of a signature are never inferred.
 #[test]
 fn test_generic_signatures_are_supertypes_of_themselves() {

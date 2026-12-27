@@ -162,7 +162,7 @@ pub fn is_compatible<T: Type>(
     output_scope_pointer.infer_bounds();
     input_scope_pointer.infer_bounds();
 
-    input.is_supertype_of(output, &input_scope_pointer, &output_scope_pointer)
+    input.supertype_of(output, &input_scope_pointer, &output_scope_pointer).is_supertype()
 }
 
 #[cfg(test)]

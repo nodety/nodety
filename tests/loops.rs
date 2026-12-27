@@ -1,5 +1,5 @@
 //! A parameter that its own children flow back into, like the state of a loop.
-use crate::common::{expr, sig_u};
+use crate::common::{expr, graph, sig_u};
 use nodety::{Node, Nodety, demo_type::DemoType, inference::InferenceConfig, nodety::Edge};
 
 mod common;
@@ -42,4 +42,14 @@ fn the_loop_adds_an_arm() {
 #[test]
 fn the_loop_merges_with_a_generic_node() {
     assert_eq!(state_of_loop("Integer", "<X>(X, X) -> (X)", "String"), "Integer | String");
+}
+
+/// `Unit` alone is no type for the first `T`: it also flows into a record.
+#[test]
+fn a_parameter_that_flows_into_a_union_is_not_one_of_its_arms() {
+    let nodety = graph(
+        vec![sig_u("<T>(T | Unit) -> (T)"), sig_u("<T>(T | Unit) -> (T)"), sig_u("({a: Integer | Unit}) -> ()")],
+        vec![(0, 1, 0, 0), (0, 2, 0, 0)],
+    );
+    assert_eq!(nodety.validate(&nodety.infer(&InferenceConfig::default())), []);
 }

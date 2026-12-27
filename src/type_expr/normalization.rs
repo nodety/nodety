@@ -50,10 +50,10 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     return a.normalize(&scope);
                 }
                 let bounded = a.contains_bounded() || b.contains_bounded();
-                if !bounded && a.is_supertype_of(b, &scope, &scope) {
+                if !bounded && a.supertype_of(b, &scope, &scope).is_supertype() {
                     return a.normalize(&scope);
                 }
-                if !bounded && b.is_supertype_of(a, &scope, &scope) {
+                if !bounded && b.supertype_of(a, &scope, &scope).is_supertype() {
                     return b.normalize(&scope);
                 }
                 if a.is_never_forever(&scope) {
@@ -74,10 +74,10 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     return a.normalize(&scope);
                 }
                 let bounded = a.contains_bounded() || b.contains_bounded();
-                if !bounded && a.is_supertype_of(b, &scope, &scope) {
+                if !bounded && a.supertype_of(b, &scope, &scope).is_supertype() {
                     return b.normalize(&scope);
                 }
-                if !bounded && b.is_supertype_of(a, &scope, &scope) {
+                if !bounded && b.supertype_of(a, &scope, &scope).is_supertype() {
                     return a.normalize(&scope);
                 }
                 if a.is_any_forever(&scope) {
