@@ -294,6 +294,39 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         parent_scope: &ScopePointer<T>,
         child_scope: &ScopePointer<T>,
     ) -> Result<(), NoSupertypeReason<D>> {
+        let result = self.supertype_of_evaluated(child, parent_scope, child_scope);
+        if matches!(result, Err(NoSupertypeReason::Unknown)) && self.has_arm(child, parent_scope, child_scope) {
+            return Ok(());
+        }
+        result
+    }
+
+    /// Whether `other` is `self` or an arm of it, going by what they normalize to. That is a supertype also as long as
+    /// they can't be evaluated: `T['a'] | Unit` of `T['a']`, whatever `T` is.
+    fn has_arm<R2: AsScopedRef<T>>(
+        &self,
+        other: &TypeExpr<T, R2>,
+        scope: &ScopePointer<T>,
+        other_scope: &ScopePointer<T>,
+    ) -> bool {
+        let other = other.normalize(other_scope);
+        // The same reference means the same parameter only in the same scope.
+        if scope != other_scope && other.references_external_type_param() {
+            return false;
+        }
+        let normalized = self.normalize(scope);
+        let mut has_arm = normalized == other;
+        normalized.traverse_union_non_context_sensitive(&mut |arm| has_arm |= *arm == other);
+        has_arm
+    }
+
+    /// [Self::supertype_of_impl], where a type that can't be evaluated yet is [NoSupertypeReason::Unknown].
+    fn supertype_of_evaluated<D: SupertypeDiagnostics<T>, R2: AsScopedRef<T>>(
+        &self,
+        child: &TypeExpr<T, R2>,
+        parent_scope: &ScopePointer<T>,
+        child_scope: &ScopePointer<T>,
+    ) -> Result<(), NoSupertypeReason<D>> {
         use NoSupertypeReason::*;
         let (parent, parent_scope) = self.build_uninferred_child_scope(parent_scope);
         // Use the parent to infer the child's types.

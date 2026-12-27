@@ -820,3 +820,29 @@ fn keyof_uses_exact_keys_once_parameter_is_inferred() {
     assert!(keys.supertype_of(&expr("'extra'"), &scope, &scope).is_supertype());
     assert!(matches!(keys.supertype_of(&expr("'missing'"), &scope, &scope), SupertypeResult::Unrelated(_)));
 }
+
+/// A type that can't be evaluated until its parameters are inferred is still a supertype of itself.
+#[test]
+fn test_unevaluated_types_are_supertypes_of_themselves() {
+    for signature in [
+        "<P extends {a: Any}>(P) -> (P['a'])",
+        "<P extends {}, Q extends keyof P>(P, Q) -> (P[Q])",
+        "<P>(P) -> (P | Unit)",
+        "<P>(P) -> (P extends Unit ? Integer : P)",
+        "<P extends {}>(P) -> (P & {a: Integer})",
+        "<P extends {}>(P) -> ({[K in keyof P]: Array<K>})",
+        "<P>(P) -> (P + 1)",
+    ] {
+        let signature = expr(signature);
+        assert_eq!(signature.supertype_of_naive(&signature), SupertypeResult::Supertype, "{signature:?}");
+    }
+
+    let scope = ScopePointer::new("<T, U>".parse().unwrap());
+    let supertype_of = |parent: &str, child: &str| expr(parent).supertype_of(&expr(child), &scope, &scope);
+    assert_eq!(supertype_of("(T['a']) | Unit", "T['a']"), SupertypeResult::Supertype);
+    assert_eq!(supertype_of("T | Unit", "T"), SupertypeResult::Supertype);
+    assert_eq!(supertype_of("T['a']", "T['b']"), SupertypeResult::Unknown);
+    assert_eq!(supertype_of("T['a']", "U['a']"), SupertypeResult::Unknown);
+    let other_scope = ScopePointer::new("<T>".parse().unwrap());
+    assert_eq!(expr("T['a']").supertype_of(&expr("T['a']"), &scope, &other_scope), SupertypeResult::Unknown);
+}
