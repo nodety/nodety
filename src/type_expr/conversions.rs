@@ -168,7 +168,8 @@ impl<T: Type> ScopedTypeExpr<T> {
         self.traverse_mut(
             &ScopePointer::new_root(),
             &mut |expr, _scope, _is_tl_union| {
-                if let TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr: inner_expr, .. }) = expr {
+                // A portal can lead to another portal.
+                while let TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr: inner_expr, .. }) = expr {
                     if inner_expr.contains_type_param() {
                         failed = true;
                         // Quit traversal
@@ -195,7 +196,8 @@ impl<T: Type> ScopedTypeExpr<T> {
         self.traverse_mut(
             &ScopePointer::new_root(),
             &mut |expr, _scope, _is_tl_union| {
-                if let TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr: inner_expr, .. }) = expr {
+                // A portal can lead to another portal.
+                while let TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr: inner_expr, .. }) = expr {
                     *expr = std::mem::take(inner_expr);
                 }
             },

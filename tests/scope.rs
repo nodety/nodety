@@ -1,8 +1,8 @@
-use crate::common::expr;
+use crate::common::{expr, expr_u};
 use nodety::{
     demo_type::DemoType,
     scope::{LocalParamID, Scope, ScopePointer, type_parameter::TypeParameter},
-    type_expr::TypeExpr,
+    type_expr::{ScopedTypeExpr, TypeExpr},
 };
 
 mod common;
@@ -171,4 +171,25 @@ fn test_debug_of_scopes_in_a_cycle_ends() {
 
     assert!(format!("{:?}", *child).contains("ScopePointer(0x"));
     assert!(format!("{parent:?}").starts_with("ScopePointer(0x"));
+}
+
+/// `A` is inferred to `B` in another scope, which is inferred to the uninferred `C` in a third one: normalizing `A`
+/// gives a portal to a portal.
+#[test]
+fn test_remove_nested_scope_portals() {
+    let c_scope = ScopePointer::new("<C>".parse().unwrap());
+    let b_scope: Scope<DemoType> = "<B>".parse().unwrap();
+    b_scope.infer(&"B".into(), expr("C"), c_scope).unwrap();
+    let a_scope: Scope<DemoType> = "<A>".parse().unwrap();
+    a_scope.infer(&"A".into(), expr("B"), ScopePointer::new(b_scope)).unwrap();
+
+    let normalized = expr("A").normalize(&ScopePointer::new(a_scope));
+    assert_eq!(normalized.clone().force_remove_scope_portals(), expr_u("C"));
+    assert!(normalized.try_remove_scope_portals().is_err());
+
+    let nested = ScopedTypeExpr::scope_portal(
+        ScopedTypeExpr::scope_portal(expr("Integer"), ScopePointer::new_root()),
+        ScopePointer::new_root(),
+    );
+    assert_eq!(nested.try_remove_scope_portals().ok(), Some(expr_u("Integer")));
 }
