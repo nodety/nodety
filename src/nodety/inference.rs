@@ -584,7 +584,8 @@ impl<T: Type> Nodety<T> {
 
     /// All nodes, each after the nodes that have an edge to it. Only the nodes of a cycle can come before one of those.
     fn topological_order(&self) -> Vec<NodeIndex> {
-        // `Topo` ends before the first cycle: it visits neither its nodes nor those after it.
+        // `Topo` first, so that the order in a graph without cycles stays what it was: the order of the flows can decide
+        // what a parameter becomes. It ends before the first cycle: it visits neither its nodes nor those after it.
         let mut order: Vec<NodeIndex> = Topo::new(&self.program).iter(&self.program).collect();
         if order.len() < self.program.node_count() {
             let visited: HashSet<NodeIndex> = order.iter().copied().collect();
