@@ -1,11 +1,11 @@
 //! Validation of node graphs and type checking.
 use crate::nodety::inference::Scopes;
 use crate::nodety::{Edge, Nodety};
-use crate::scope::{GlobalParameterId, ScopePointer};
+use crate::scope::ScopePointer;
 use crate::r#type::Type;
 use crate::type_expr::{
     ConcreteTypeExpr, ScopedTypeExpr, TypeExpr, TypeExprValidationError,
-    node_signature::candidate::Candidate,
+    candidate_collection::ParamCandidates,
     subtyping::{DetailedSupertypeDiagnostics, SupertypeResult},
     traversal::Variance,
 };
@@ -309,7 +309,7 @@ impl<T: Type> Nodety<T> {
                     } else {
                         parent.effects.clone().union_with(parent.handles.clone())
                     };
-                    supertype_with_details(&allowed.into_scoped(), &effects, parent_scope, scope)
+                    allowed.supertype_of_detailed(&effects, parent_scope, scope)
                 }
                 None => match effect_bound {
                     Some(bound) => bound.supertype_of_detailed(&effects, &root_scope, scope),
@@ -335,25 +335,11 @@ fn validate_flow<T: Type>(
     target_scope: &ScopePointer<T>,
     source_scope: &ScopePointer<T>,
 ) -> Result<(), ValidationErrorKind<T>> {
-    match supertype_with_details(target, source, target_scope, source_scope) {
+    match target.supertype_of_detailed(source, target_scope, source_scope) {
         SupertypeResult::Supertype => Ok(()),
         SupertypeResult::Unrelated(d) => Err(ValidationErrorKind::TypeMismatch(d)),
         SupertypeResult::Unknown => Err(unknown_flow_error(target, source, target_scope, source_scope)),
     }
-}
-
-/// [TypeExpr::supertype_of_detailed] for types that mostly fit: collecting the diagnostics clones the whole of a union
-/// for each of its arms that doesn't fit, even if another one does.
-fn supertype_with_details<T: Type>(
-    parent: &ScopedTypeExpr<T>,
-    child: &ScopedTypeExpr<T>,
-    parent_scope: &ScopePointer<T>,
-    child_scope: &ScopePointer<T>,
-) -> SupertypeResult<DetailedSupertypeDiagnostics<T>> {
-    if parent.supertype_of(child, parent_scope, child_scope).is_supertype() {
-        return SupertypeResult::Supertype;
-    }
-    parent.supertype_of_detailed(child, parent_scope, child_scope)
 }
 
 /// The error for a flow from `source` into `target` that can't be checked because `target` references uninferred
@@ -397,10 +383,8 @@ fn unknown_flow_error<T: Type>(
 
 /// The diagnostics of the first candidate from below outside of the fully inferred bound of its uninferred
 /// parameter, see [unknown_flow_error].
-fn bound_exceeded<T: Type>(
-    candidates: Vec<(GlobalParameterId<T>, Vec<Candidate<T>>)>,
-) -> Option<DetailedSupertypeDiagnostics<T>> {
-    for (global_id, candidates) in candidates {
+fn bound_exceeded<T: Type>(params: Vec<ParamCandidates<T>>) -> Option<DetailedSupertypeDiagnostics<T>> {
+    for ParamCandidates { id: global_id, candidates, .. } in params {
         let Some((var, param_scope)) = global_id.scope.lookup(&global_id.local_id) else {
             continue;
         };

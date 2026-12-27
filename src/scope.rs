@@ -5,7 +5,7 @@ use crate::{
 };
 use std::{
     borrow::Cow,
-    cell::OnceCell,
+    cell::RefCell,
     collections::HashMap,
     fmt::{self, Debug},
     hash::{DefaultHasher, Hash, Hasher},
@@ -144,7 +144,7 @@ impl<T: Type> ScopePointer<T> {
 /// Type scope in the tree of types.
 /// Scopes are additive.
 /// - What was once defined cannot get undefined.
-/// - What was once inferred cannot get uninferred.
+/// - What was once inferred cannot get uninferred, until [`free_scopes`](crate::inference::free_scopes).
 #[derive(Debug, Clone)]
 pub struct Scope<T: Type> {
     parameters: HashMap<LocalParamID, RegisteredTypeVar<T>>,
@@ -155,16 +155,19 @@ pub struct Scope<T: Type> {
 #[derive(Debug, Clone)]
 pub struct RegisteredTypeVar<T: Type> {
     parameter: TypeParameter<T, ScopedTypeRef<T>>,
-    /// What was once inferred never changes, so it can be lent out.
-    inferred: OnceCell<(ScopedTypeExpr<T>, ScopePointer<T>)>,
+    /// Shared, so that reading it doesn't clone the type.
+    inferred: RefCell<Option<Rc<InferredType<T>>>>,
 }
+
+/// An inferred type and the scope to read it in.
+pub(crate) type InferredType<T> = (ScopedTypeExpr<T>, ScopePointer<T>);
 
 impl<T: Type> RegisteredTypeVar<T> {
     /// # Arguments
     /// - `scope` (`&ScopePointer<T>`) - The scope in which this parameter is defined.
     pub fn get_boundary<'a>(&'a self, scope: &ScopePointer<T>) -> (Cow<'a, ScopedTypeExpr<T>>, ScopePointer<T>) {
-        if let Some((inferred, inferred_scope)) = self.inferred_ref() {
-            (Cow::Borrowed(inferred), ScopePointer::clone(inferred_scope))
+        if let Some((inferred, inferred_scope)) = self.inferred() {
+            (Cow::Owned(inferred), inferred_scope)
         } else if let Some(bound) = &self.parameter.bound {
             (Cow::Borrowed(bound), ScopePointer::clone(scope))
         } else {
@@ -177,16 +180,16 @@ impl<T: Type> RegisteredTypeVar<T> {
     }
 
     pub fn inferred(&self) -> Option<(ScopedTypeExpr<T>, ScopePointer<T>)> {
-        self.inferred.get().cloned()
+        self.inferred_ref().as_deref().cloned()
     }
 
     /// [Self::inferred] without cloning the type.
-    pub(crate) fn inferred_ref(&self) -> Option<(&ScopedTypeExpr<T>, &ScopePointer<T>)> {
-        self.inferred.get().map(|(inferred, scope)| (inferred, scope))
+    pub(crate) fn inferred_ref(&self) -> Option<Rc<InferredType<T>>> {
+        self.inferred.borrow().clone()
     }
 
     pub fn is_inferred(&self) -> bool {
-        self.inferred.get().is_some()
+        self.inferred.borrow().is_some()
     }
 
     /// See [TypeParameter::rigid].
@@ -234,10 +237,7 @@ impl<T: Type> ScopePointer<T> {
     }
 
     /// [Self::lookup_inferred] without cloning the type.
-    pub(crate) fn lookup_inferred_ref(
-        &self,
-        parameter: &LocalParamID,
-    ) -> Option<(&ScopedTypeExpr<T>, &ScopePointer<T>)> {
+    pub(crate) fn lookup_inferred_ref(&self, parameter: &LocalParamID) -> Option<Rc<InferredType<T>>> {
         self.lookup(parameter)?.0.inferred_ref()
     }
 
@@ -291,7 +291,7 @@ impl<T: Type> Scope<T> {
 
     /// Defines a type parameter in this scope.
     pub fn define(&mut self, ident: LocalParamID, parameter: TypeParameter<T, ScopedTypeRef<T>>) {
-        self.parameters.insert(ident, RegisteredTypeVar { parameter, inferred: OnceCell::new() });
+        self.parameters.insert(ident, RegisteredTypeVar { parameter, inferred: RefCell::new(None) });
     }
 
     /// Sets the inferred type for a parameter (no-op if already inferred).
@@ -309,7 +309,12 @@ impl<T: Type> Scope<T> {
         if registered.is_rigid() {
             return Err(ScopeError::ParameterRigid);
         }
-        registered.inferred.set((inferred, inferred_scope)).map_err(|_| ScopeError::ParameterAlreadyInferred)
+        let mut inferred_ref = registered.inferred.borrow_mut();
+        if inferred_ref.is_some() {
+            return Err(ScopeError::ParameterAlreadyInferred);
+        }
+        *inferred_ref = Some(Rc::new((inferred, inferred_scope)));
+        Ok(())
     }
 
     /// # Returns
@@ -350,6 +355,11 @@ impl<T: Type> Scope<T> {
         let self_iter = self.parameters.iter().map(|(id, var)| (*id, var));
         let parent_iter = self.parent.as_ref().map(|p| p.all_defined()).into_iter().flatten();
         Box::new(self_iter.chain(parent_iter))
+    }
+
+    /// Removes the inferred types, see [`free_scopes`](crate::inference::free_scopes).
+    pub(crate) fn take_inferred(&self) -> Vec<Rc<InferredType<T>>> {
+        self.parameters.values().filter_map(|var| var.inferred.take()).collect()
     }
 
     pub fn parent(&self) -> &Option<ScopePointer<T>> {

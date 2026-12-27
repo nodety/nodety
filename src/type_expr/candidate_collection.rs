@@ -5,6 +5,23 @@ use crate::{
 };
 use std::collections::HashMap;
 
+/// What a flow says about the type parameter `id`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ParamCandidates<T: Type> {
+    pub id: GlobalParameterId<T>,
+    pub candidates: Vec<Candidate<T>>,
+    /// The uninferred parts of the source that hide what flows into the parameter: `Array<T>` against an uninferred `X`
+    /// says nothing about `T` yet, but it will once `X` is inferred.
+    pub hidden_by: Vec<Candidate<T>>,
+}
+
+impl<T: Type> ParamCandidates<T> {
+    /// The candidates and what hides further ones: all the parameter has to wait for.
+    pub fn pending(&self) -> impl Iterator<Item = &Candidate<T>> {
+        self.candidates.iter().chain(&self.hidden_by)
+    }
+}
+
 impl<T: Type> ScopedTypeExpr<T> {
     /// # Parameters
     /// - `ignore_excluded`: if false, type params with infer = false won't produce candidates, Otherwise all will emit candidates.
@@ -25,6 +42,8 @@ impl<T: Type> ScopedTypeExpr<T> {
             Variance::Covariant,
         )
         .into_iter()
+        .filter(|param| !param.candidates.is_empty())
+        .map(|param| (param.id, param.candidates))
         .collect()
     }
 
@@ -38,8 +57,8 @@ impl<T: Type> ScopedTypeExpr<T> {
         infer_source_from_self: bool,
         ignore_excluded: bool,
         variance: Variance,
-    ) -> Vec<(GlobalParameterId<T>, Vec<Candidate<T>>)> {
-        let mut candidates: Vec<(GlobalParameterId<T>, Vec<Candidate<T>>)> = Vec::new();
+    ) -> Vec<ParamCandidates<T>> {
+        let mut params: Vec<ParamCandidates<T>> = Vec::new();
 
         self.traverse_parallel(
             source,
@@ -52,8 +71,21 @@ impl<T: Type> ScopedTypeExpr<T> {
                   own_traversal_scope: &ScopePointer<T>,
                   source_traversal_scope: &ScopePointer<T>,
                   variance: Variance| {
+                let candidate = || Candidate {
+                    t: source_type.clone(),
+                    scope: ScopePointer::clone(source_traversal_scope),
+                    variance,
+                };
                 // if the own_type has infer == false, no candidates get emitted from here.
                 let Some(own_param) = own_type.as_param() else {
+                    // Only what flows in: a parameter is picked from its lower bounds if it has any.
+                    if variance == Variance::Covariant && source_type.is_uninferred_param(source_traversal_scope) {
+                        for id in own_type.referenced_params(own_traversal_scope) {
+                            if own_scope.lookup_global(&id).is_some_and(|(var, _)| var.is_uninferred()) {
+                                param_mut(&mut params, id).hidden_by.push(candidate());
+                            }
+                        }
+                    }
                     return;
                 };
                 if !own_param.infer && !ignore_excluded {
@@ -73,16 +105,23 @@ impl<T: Type> ScopedTypeExpr<T> {
                     // - or it references a param that was defined within self.
                     return;
                 }
-                let candidate =
-                    Candidate { t: source_type.clone(), scope: ScopePointer::clone(source_traversal_scope), variance };
-                match candidates.iter_mut().find(|(id, _)| *id == global_id) {
-                    Some((_, param_candidates)) => param_candidates.push(candidate),
-                    None => candidates.push((global_id, vec![candidate])),
-                }
+                param_mut(&mut params, global_id).candidates.push(candidate());
             },
         );
-        candidates
+        params
     }
+}
+
+/// The entry of `id` in `params`, added at the end if there is none.
+pub(crate) fn param_mut<T: Type>(
+    params: &mut Vec<ParamCandidates<T>>,
+    id: GlobalParameterId<T>,
+) -> &mut ParamCandidates<T> {
+    let index = params.iter().position(|param| param.id == id).unwrap_or_else(|| {
+        params.push(ParamCandidates { id, candidates: Vec::new(), hidden_by: Vec::new() });
+        params.len() - 1
+    });
+    &mut params[index]
 }
 
 #[cfg(test)]
@@ -107,10 +146,11 @@ mod tests {
             Variance::Covariant,
         );
 
-        let expected = vec![(
-            GlobalParameterId { scope: target_scope, local_id: "T".into() },
-            vec![Candidate { t: expr("Integer"), scope: source_scope, variance: Variance::Covariant }],
-        )];
+        let expected = vec![ParamCandidates {
+            id: GlobalParameterId { scope: target_scope, local_id: "T".into() },
+            candidates: vec![Candidate { t: expr("Integer"), scope: source_scope, variance: Variance::Covariant }],
+            hidden_by: vec![],
+        }];
         assert_eq!(expected, candidates);
     }
 

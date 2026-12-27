@@ -24,7 +24,7 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
 pub(crate) enum Follow {
     /// Its inferred type.
     Inferred,
-    /// Its inferred type, or its bound if it has none.
+    /// Its inferred type, or its bound if it has none: all that is read to evaluate a type.
     Bounds,
 }
 
@@ -167,8 +167,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
             expr.traverse_mut(
                 &expr_scope,
                 &mut |expr, traversal_scope, _is_tl_union| {
-                    // Like `traverse`, walk a mapped type as what it evaluates to.
-                    if let Self::Mapped(mapped) = expr
+                    // Like `traverse`, walk a mapped type as what it evaluates to. But not in search of a cycle: evaluating
+                    // it reads the whole source, also what the result leaves out.
+                    if matches!(follow, Follow::Inferred)
+                        && let Self::Mapped(mapped) = expr
                         && let Some(evaluated) = mapped.evaluate(traversal_scope)
                     {
                         *expr = evaluated;
@@ -361,9 +363,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
             Self::Type(_) => (),
 
             Self::Ref(ScopedTypeRef::Param(param)) => {
-                let Some((inferred, inferred_scope)) = scope.lookup_inferred_ref(&param.param_id) else {
+                let Some(inferred) = scope.lookup_inferred_ref(&param.param_id) else {
                     return;
                 };
+                let (inferred, inferred_scope) = &*inferred;
                 inferred.traverse(inferred_scope, walker, is_top_level_union);
             }
 
@@ -490,10 +493,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
 
             (Self::Ref(own_ref), other) => match own_ref {
                 ScopedTypeRef::Param(param) => {
-                    let Some((own_inferred, own_inferred_scope)) = own_scope.lookup_inferred_ref(&param.param_id)
-                    else {
+                    let Some(inferred) = own_scope.lookup_inferred_ref(&param.param_id) else {
                         return;
                     };
+                    let (own_inferred, own_inferred_scope) = &*inferred;
                     own_inferred.traverse_parallel(
                         other,
                         own_inferred_scope,
@@ -509,10 +512,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
             },
             (own, Self::Ref(other_ref)) => match other_ref {
                 ScopedTypeRef::Param(param) => {
-                    let Some((other_inferred, other_inferred_scope)) = other_scope.lookup_inferred_ref(&param.param_id)
-                    else {
+                    let Some(inferred) = other_scope.lookup_inferred_ref(&param.param_id) else {
                         return;
                     };
+                    let (other_inferred, other_inferred_scope) = &*inferred;
                     own.traverse_parallel(
                         other_inferred,
                         &own_scope,
@@ -743,7 +746,13 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         let mut arms = Vec::new();
         let mut covered_any = false;
         self.traverse_union(scope, &mut |arm, arm_scope| {
-            if covering.iter().any(|cover| cover.supertype_of(arm, covering_scope, arm_scope).is_supertype()) {
+            // As a child, an operation is the concrete type it computes to. Computed here once for all of `covering`.
+            let computed = match arm {
+                Self::Operation { .. } => arm.rigid_form(arm_scope).and_then(|form| form.try_into_concrete().ok()),
+                _ => None,
+            };
+            let child = computed.map_or(Cow::Borrowed(arm), |computed| Cow::Owned(computed.into_scoped()));
+            if covering.iter().any(|cover| cover.is_supertype_of(&*child, covering_scope, arm_scope)) {
                 covered_any = true;
             } else {
                 arms.push(TypeExpr::scope_portal(arm.clone(), ScopePointer::clone(arm_scope)));
