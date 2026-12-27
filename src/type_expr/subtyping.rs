@@ -282,14 +282,17 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         self.supertype_of_impl::<DetailedSupertypeDiagnostics<T>, R2>(child, parent_scope, child_scope).into()
     }
 
-    fn is_equivalent<R2: AsScopedRef<T>>(
-        &self,
-        other: &TypeExpr<T, R2>,
-        scope: &ScopePointer<T>,
-        other_scope: &ScopePointer<T>,
-    ) -> bool {
-        self.supertype_of(other, scope, other_scope).is_supertype()
-            && other.supertype_of(self, other_scope, scope).is_supertype()
+    /// What `self` computes to if it is an intersection, index, `keyof`, conditional or mapped type. Not normalized:
+    /// that takes `{a: Unit} & {}` for `{}`.
+    fn computed(&self, scope: &ScopePointer<T>) -> Option<(ScopedTypeExpr<T>, ScopePointer<T>)> {
+        match self {
+            TypeExpr::Intersection(a, b) => TypeExpr::intersection(a, b, scope, scope),
+            TypeExpr::Index { expr, index } => expr.index(index, scope, scope),
+            TypeExpr::KeyOf(expr) => expr.keyof(scope),
+            TypeExpr::Conditional(conditional) => Some((conditional.distribute(scope)?, ScopePointer::clone(scope))),
+            TypeExpr::Mapped(mapped) => Some((mapped.evaluate(scope)?, ScopePointer::clone(scope))),
+            _ => None,
+        }
     }
 
     /// Determines wether or not other is a supertype of self.
@@ -412,7 +415,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 }
                 if let TypeExpr::KeyOf(child_expr) = child
                     && !child_expr.as_ref().clone().into_scoped().contains_uninferred(&child_scope)
-                    && parent_expr.is_equivalent(child_expr, &parent_scope, &child_scope)
+                    && is_same_type(parent_expr.as_ref(), child_expr.as_ref(), &parent_scope, &child_scope)
                 {
                     return Ok(());
                 }
@@ -898,9 +901,7 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
     if child.clone().into_scoped().contains_uninferred(child_scope) {
         return Err(Unknown);
     }
-    // An intersection or index is compared by its parts below.
-    let by_parts = matches!(child, TypeExpr::Intersection(..) | TypeExpr::Index { .. });
-    if !by_parts && is_same_written_type(parent, child, parent_scope, child_scope) {
+    if is_same_type(parent, child, parent_scope, child_scope) {
         return Ok(());
     }
     // The parent goes first: an arm or what it computes to may be the same type as the child.
@@ -910,13 +911,13 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
                 return Ok(());
             }
         }
-        TypeExpr::Index { .. } | TypeExpr::Conditional(_) | TypeExpr::Mapped(_) => {
-            let computed = parent.normalize(parent_scope);
-            if std::mem::discriminant(&computed) != std::mem::discriminant(&parent.clone().into_scoped()) {
-                return computed.supertype_of_impl::<D, Rc>(child, parent_scope, child_scope);
+        // Its sides go one by one below.
+        TypeExpr::Intersection(..) => (),
+        parent => {
+            if let Some((computed, computed_scope)) = parent.computed(parent_scope) {
+                return computed.supertype_of_impl::<D, Rc>(child, &computed_scope, child_scope);
             }
         }
-        _ => (),
     }
     let widened: Vec<_> = match child {
         // Also with the parameters in the fields widened, as two fields may have such an intersection again.
@@ -928,12 +929,6 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
             })
             .collect(),
         TypeExpr::Index { expr, index } => {
-            if let TypeExpr::Index { expr: parent_expr, index: parent_index } = parent
-                && parent_expr.is_equivalent(expr, parent_scope, child_scope)
-                && parent_index.is_equivalent(index, parent_scope, child_scope)
-            {
-                return Ok(());
-            }
             let index = index.widen_rigid_parameters(child_scope, WidenedFields::Widen);
             // The bound says nothing about other fields.
             let is_field = expr.surely_has_fields(&index, child_scope, child_scope);
@@ -995,14 +990,69 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
     Ok(())
 }
 
-/// Whether both are the same expression in the same scope, once everything known in them is computed.
-fn is_same_written_type<T: Type, Ra: AsScopedRef<T>, Rb: AsScopedRef<T>>(
+/// Whether both are written the same, with everything known in them computed and each parameter being the same one.
+///
+/// Being supertypes of each other isn't enough: `{a: Unit}` and `{}` are, but have other keys.
+fn is_same_type<T: Type, Ra: AsScopedRef<T>, Rb: AsScopedRef<T>>(
     a: &TypeExpr<T, Ra>,
     b: &TypeExpr<T, Rb>,
     a_scope: &ScopePointer<T>,
     b_scope: &ScopePointer<T>,
 ) -> bool {
-    a_scope == b_scope && a.normalize(a_scope) == b.normalize(b_scope)
+    let (a, a_scope) = a.clone().into_scoped().resolve_computed(a_scope);
+    let (b, b_scope) = b.clone().into_scoped().resolve_computed(b_scope);
+    let same = |a: &ScopedTypeExpr<T>, b: &ScopedTypeExpr<T>| is_same_type(a, b, &a_scope, &b_scope);
+    match (&a, &b) {
+        (TypeExpr::Ref(ScopedTypeRef::Param(a)), TypeExpr::Ref(ScopedTypeRef::Param(b))) => {
+            let a_scope = a_scope.lookup_scope(&a.param_id);
+            a.param_id == b.param_id && a_scope.is_some() && a_scope == b_scope.lookup_scope(&b.param_id)
+        }
+        (
+            TypeExpr::Constructor { inner: a, parameters: a_parameters },
+            TypeExpr::Constructor { inner: b, parameters: b_parameters },
+        ) => {
+            a == b
+                && a_parameters.len() == b_parameters.len()
+                && a_parameters.iter().all(|(name, a)| b_parameters.get(name).is_some_and(|b| same(a, b)))
+        }
+        (TypeExpr::Union(a1, a2), TypeExpr::Union(b1, b2))
+        | (TypeExpr::Intersection(a1, a2), TypeExpr::Intersection(b1, b2))
+        | (TypeExpr::Index { expr: a1, index: a2 }, TypeExpr::Index { expr: b1, index: b2 }) => {
+            same(a1, b1) && same(a2, b2)
+        }
+        (TypeExpr::KeyOf(a), TypeExpr::KeyOf(b)) => same(a, b),
+        (TypeExpr::Conditional(a), TypeExpr::Conditional(b)) => {
+            same(&a.t_test, &b.t_test)
+                && same(&a.t_test_bound, &b.t_test_bound)
+                && same(&a.t_then, &b.t_then)
+                && same(&a.t_else, &b.t_else)
+        }
+        (TypeExpr::Mapped(_), TypeExpr::Mapped(_)) if a_scope == b_scope => {
+            a.normalize(&a_scope) == b.normalize(&b_scope)
+        }
+        (a, b) => a == b && (a_scope == b_scope || !a.contains_type_param()),
+    }
+}
+
+impl<T: Type> ScopedTypeExpr<T> {
+    /// What `self` stands for, with the scope to read it in: no scope portal, inferred parameter or type that can be
+    /// computed.
+    fn resolve_computed(mut self, scope: &ScopePointer<T>) -> (Self, ScopePointer<T>) {
+        let mut scope = ScopePointer::clone(scope);
+        loop {
+            let resolved = match &self {
+                TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr, scope }) => {
+                    Some((expr.as_ref().clone(), ScopePointer::clone(scope)))
+                }
+                TypeExpr::Ref(ScopedTypeRef::Param(param)) => scope.lookup_inferred(&param.param_id),
+                computed => computed.computed(&scope),
+            };
+            match resolved {
+                Some(resolved) => (self, scope) = resolved,
+                None => return (self, scope),
+            }
+        }
+    }
 }
 
 /// The types that `expr` is the intersection of, or `expr` alone if it is no intersection.

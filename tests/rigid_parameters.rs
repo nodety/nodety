@@ -420,6 +420,7 @@ fn an_intersection_with_a_rigid_parameter_is_a_subtype_of_its_sides() {
         ("{b: Unit} | String", "D & {b: String}"),
         ("{b: Unit} & D", "{b: String} & D"),
         ("{x: {b: Unit}}", "{x: {b: String}} & D"),
+        ("({a: Unit} & {}) & D", "C"),
     ] {
         assert_eq!(supertype(parent, child, &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics), "{parent}");
     }
@@ -490,6 +491,7 @@ fn a_field_of_a_rigid_type_is_the_field_of_its_bound() {
     }
     assert_eq!(supertype("keyof (C & {c: Integer})", "'a'", &scope), SupertypeResult::Supertype);
     assert_ne!(supertype("keyof (C & {c: Integer})", "'b'", &scope), SupertypeResult::Supertype);
+    assert_ne!(supertype("keyof C", "keyof (C & {c: Unit})", &scope), SupertypeResult::Supertype);
     assert_ne!(supertype("C['a']", "1", &scope), SupertypeResult::Supertype);
 }
 
