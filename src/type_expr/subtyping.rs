@@ -992,12 +992,14 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
         {
             continue;
         }
-        widened
-            .iter()
-            .fold(Err(Unknown), |result, (widened, widened_scope)| {
-                result.or_else(|_| side.supertype_of_impl::<D, ScopedTypeRef<T>>(widened, side_scope, widened_scope))
-            })
-            .map_err(|e| e.map_unrelated(|d| d.add_layer(side, child, None)))?;
+        let mut result = Err(Unknown);
+        for (widened, widened_scope) in &widened {
+            result = side.supertype_of_impl::<D, ScopedTypeRef<T>>(widened, side_scope, widened_scope);
+            if result.is_ok() {
+                break;
+            }
+        }
+        result.map_err(|e| e.map_unrelated(|d| d.add_layer(side, child, None)))?;
     }
     Ok(())
 }
