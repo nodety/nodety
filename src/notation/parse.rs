@@ -157,9 +157,7 @@ pub fn parse_type_expr_union<T: ParsableType, R: ParamTypeRef>(input: &str) -> I
         return Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag)));
     }
 
-    let result = rest.into_iter().fold(first, |acc, (_, expr)| TypeExpr::Union(Box::new(acc), Box::new(expr)));
-
-    Ok((input, result))
+    Ok((input, TypeExpr::from_unions(std::iter::once(first).chain(rest.into_iter().map(|(_, arm)| arm)))))
 }
 
 /// Index accesses chain, so `a["x"]["y"]` nests left to right.

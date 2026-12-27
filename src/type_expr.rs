@@ -252,17 +252,27 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
         Self::bounded(t.clone(), t)
     }
 
-    /// Creates a union from a list of types.
+    /// Creates a union from a list of types, in their order.
     /// If the list of types is empty, returns [TypeExpr::Never].
+    ///
+    /// The union is a balanced tree, so that walking the arms of a large one doesn't overflow the stack.
     pub fn from_unions(unions: impl IntoIterator<Item = Self>) -> Self {
-        let mut iter = unions.into_iter();
-        let Some(mut current) = iter.next() else {
-            return TypeExpr::Never;
-        };
-        for exp in iter {
-            current = TypeExpr::Union(Box::new(current), Box::new(exp));
+        fn balanced<T: Type, R: TypeRef>(
+            arms: &mut impl Iterator<Item = TypeExpr<T, R>>,
+            len: usize,
+        ) -> TypeExpr<T, R> {
+            if len == 1 {
+                return arms.next().expect("there are `len` arms");
+            }
+            let a = balanced(arms, len.div_ceil(2));
+            a.union_with(balanced(arms, len / 2))
         }
-        current
+        let arms: Vec<Self> = unions.into_iter().collect();
+        if arms.is_empty() {
+            return TypeExpr::Never;
+        }
+        let len = arms.len();
+        balanced(&mut arms.into_iter(), len)
     }
 
     /// Creates an intersection type from at least one type.

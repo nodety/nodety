@@ -3,7 +3,7 @@ use crate::{
     r#type::Type,
     type_expr::{AsScopedRef, ParamRef, ScopedTypeExpr, ScopedTypeRef, TypeExpr, TypeRef},
 };
-use std::{borrow::Cow, collections::BTreeSet};
+use std::{borrow::Cow, collections::BTreeSet, iter};
 
 #[cfg(feature = "json-schema")]
 use schemars::JsonSchema;
@@ -106,14 +106,10 @@ impl<T: Type, R: AsScopedRef<T>> Conditional<T, R> {
             };
         }
         let scoped_self = self.clone().into_scoped();
-        let mut current = TypeExpr::Conditional(Box::new(first_dist.into_conditional(&scoped_self)));
-        for distribution in remaining_dist {
-            current = TypeExpr::Union(
-                Box::new(current),
-                Box::new(TypeExpr::Conditional(Box::new(distribution.into_conditional(&scoped_self)))),
-            );
-        }
-        Some(current)
+        let arms = iter::once(first_dist)
+            .chain(remaining_dist)
+            .map(|distribution| TypeExpr::Conditional(Box::new(distribution.into_conditional(&scoped_self))));
+        Some(TypeExpr::from_unions(arms))
     }
 
     /// Always returns at least one distribution.

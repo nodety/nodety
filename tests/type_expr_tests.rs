@@ -820,3 +820,17 @@ fn keyof_uses_exact_keys_once_parameter_is_inferred() {
     assert!(keys.supertype_of(&expr("'extra'"), &scope, &scope).is_supertype());
     assert!(matches!(keys.supertype_of(&expr("'missing'"), &scope, &scope), SupertypeResult::Unrelated(_)));
 }
+
+/// Everything that walks a union recurses into it, so its depth must not grow with the number of its arms.
+#[test]
+fn a_union_of_many_arms_does_not_overflow_the_stack() {
+    let scope = ScopePointer::new_root();
+    let notation = (0..1000).map(|i| i.to_string()).collect::<Vec<_>>().join(" | ");
+    let union = expr(&notation);
+    assert!(expr("Integer").supertype_of(&union, &scope, &scope).is_supertype());
+    assert!(union.supertype_of(&expr("999"), &scope, &scope).is_supertype());
+    assert_eq!(union.normalize(&scope), union);
+
+    let distributed = expr(&format!("<T extends {notation}>() -> ()"));
+    assert_eq!(distributed.normalize(&scope), distributed);
+}
