@@ -228,8 +228,7 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                     Candidate::drop_union_branch_duplicates(&mut candidates);
                 }
 
-                candidates
-                    .retain(|candidate| !candidate.t.references(&HashSet::from([global_id.clone()]), &candidate.scope));
+                candidates.retain(|candidate| !depends_on(candidate, &global_id));
                 if !step.allow_uninferred {
                     // Picking from only the inferred candidates would commit the param to a partial view of its flows.
                     // Once the pending candidates get inferred, they might not fit the picked type anymore.
@@ -362,6 +361,26 @@ fn awaited_params<T: Type>(
                 && config.restrictions.as_ref().is_none_or(|restrictions| restrictions.contains(id))
         })
         .collect()
+}
+
+/// Tests if the candidate references `param`, also through the bounds of the uninferred parameters it references.
+/// Inferred from such a candidate, `param` would reference itself, and resolving it would never end.
+fn depends_on<T: Type>(candidate: &Candidate<T>, param: &GlobalParameterId<T>) -> bool {
+    let mut visited = HashSet::new();
+    let mut pending = candidate.t.referenced_params(&candidate.scope);
+    while let Some(id) = pending.pop() {
+        if id == *param {
+            return true;
+        }
+        if let Some((var, scope)) = id.scope.lookup(&id.local_id)
+            && !var.is_inferred()
+            && let Some(bound) = &var.parameter().bound
+            && visited.insert(id.clone())
+        {
+            pending.extend(bound.referenced_params(scope));
+        }
+    }
+    false
 }
 
 /// Tests if `from` waits for `to`, directly or through other uninferred parameters.
