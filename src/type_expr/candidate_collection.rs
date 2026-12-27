@@ -16,6 +16,16 @@ pub(crate) struct ParamCandidates<T: Type> {
 }
 
 impl<T: Type> ParamCandidates<T> {
+    pub fn new(id: GlobalParameterId<T>) -> Self {
+        Self { id, candidates: Vec::new(), hidden_by: Vec::new() }
+    }
+
+    /// Adds what another flow says about the same parameter.
+    pub fn extend(&mut self, other: Self) {
+        self.candidates.extend(other.candidates);
+        self.hidden_by.extend(other.hidden_by);
+    }
+
     /// The candidates and what hides further ones: all the parameter has to wait for.
     pub fn pending(&self) -> impl Iterator<Item = &Candidate<T>> {
         self.candidates.iter().chain(&self.hidden_by)
@@ -129,12 +139,9 @@ impl<T: Type> ScopedTypeExpr<T> {
 }
 
 /// The entry of `id` in `params`, added at the end if there is none.
-pub(crate) fn param_mut<T: Type>(
-    params: &mut Vec<ParamCandidates<T>>,
-    id: GlobalParameterId<T>,
-) -> &mut ParamCandidates<T> {
+fn param_mut<T: Type>(params: &mut Vec<ParamCandidates<T>>, id: GlobalParameterId<T>) -> &mut ParamCandidates<T> {
     let index = params.iter().position(|param| param.id == id).unwrap_or_else(|| {
-        params.push(ParamCandidates { id, candidates: Vec::new(), hidden_by: Vec::new() });
+        params.push(ParamCandidates::new(id));
         params.len() - 1
     });
     &mut params[index]
