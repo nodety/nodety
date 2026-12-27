@@ -85,6 +85,15 @@ impl<T: Type, R: AsScopedRef<T>> Mapped<T, R> {
     ) -> Option<ScopedTypeExpr<T>> {
         match source {
             TypeExpr::Constructor { inner, parameters } => {
+                // If the source is a type parameter, it is the current arm where `value` references it, like in a
+                // conditional: `T[K]` is the field of this arm, not also what the other arms have as `K`.
+                let mut arm_scope = Scope::new_child(scope);
+                if let Some(param) = self.source.as_param() {
+                    arm_scope.define(param.param_id, TypeParameter::default());
+                    let arm = (source.clone(), ScopePointer::clone(source_scope));
+                    arm_scope.infer(&param.param_id, arm.0, arm.1).expect("the param was just defined");
+                }
+                let scope = &ScopePointer::new(arm_scope);
                 let parameters = parameters
                     .iter()
                     .map(|(field, field_type)| {

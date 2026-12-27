@@ -1,7 +1,8 @@
 use crate::common::{expr, expr_u, graph, sig_u};
 use nodety::{
+    demo_type::DemoType,
     inference::InferenceConfig,
-    scope::{LocalParamID, ScopePointer},
+    scope::{LocalParamID, Scope, ScopePointer},
     type_expr::subtyping::SupertypeResult,
 };
 use petgraph::graph::NodeIndex;
@@ -198,4 +199,19 @@ fn test_mapped_union_fits_a_union_parent() {
     let parent = expr("{a: Array<'a'>} | {b: Array<'b'>}");
     assert!(matches!(parent.supertype_of(&child, &root, &root), SupertypeResult::Supertype));
     assert!(!matches!(expr("{a: Array<'a'>}").supertype_of(&child, &root, &root), SupertypeResult::Supertype));
+}
+
+/// Every arm of the source is mapped on its own: the source is that arm where the value references it.
+#[test]
+fn test_mapped_type_over_a_union_reads_the_fields_of_each_arm() {
+    let scope: Scope<DemoType> = "<T>".parse().unwrap();
+    scope.infer(&"T".into(), expr("{a: Integer, b: 1} | {b: String} | Unit"), ScopePointer::new_root()).unwrap();
+    let scope = ScopePointer::new(scope);
+    for (mapped, expected) in [
+        ("{[K in keyof T]: T[K]}", "{a: Integer, b: 1} | {b: String} | Unit"),
+        ("{[K in keyof T]: K extends 'a' ? Boolean : (T[K])}", "{a: Boolean, b: 1} | {b: String} | Unit"),
+        ("{[K in keyof T]: Array<T[K]>}", "{a: Array<Integer>, b: Array<1>} | {b: Array<String>} | Unit"),
+    ] {
+        assert_eq!(expr(mapped).normalize(&scope), expr(expected), "{mapped}");
+    }
 }
