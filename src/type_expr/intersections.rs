@@ -231,16 +231,10 @@ impl<T: Type, Ra: AsScopedRef<T>> TypeExpr<T, Ra> {
                     (SupertypeResult::Unknown, _) | (_, SupertypeResult::Unknown) => None,
                 }
             }
-            (TypeExpr::NodeSignature(_), _) | (_, TypeExpr::NodeSignature(_)) => {
+            (TypeExpr::NodeSignature(_) | TypeExpr::PortTypes(_) | TypeExpr::Type(_), _)
+            | (_, TypeExpr::NodeSignature(_) | TypeExpr::PortTypes(_) | TypeExpr::Type(_)) => {
                 Some((TypeExpr::Never, ScopePointer::new_root()))
             }
-
-            (TypeExpr::PortTypes(_), _) | (_, TypeExpr::PortTypes(_)) => {
-                Some((TypeExpr::Never, ScopePointer::new_root()))
-            }
-
-            (TypeExpr::Type(_), _) => Some((TypeExpr::Never, ScopePointer::clone(scope_a))),
-            (_, TypeExpr::Type(_)) => Some((TypeExpr::Never, ScopePointer::clone(scope_a))),
         }
     }
 }
