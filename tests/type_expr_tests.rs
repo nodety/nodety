@@ -7,7 +7,7 @@ use nodety::{
         NoRef, ParamRef, ScopedTypeExpr, ScopedTypeRef, TypeExpr, subtyping::SupertypeResult, traversal::Variance,
     },
 };
-use std::str::FromStr;
+use std::{str::FromStr, time::Instant};
 
 mod common;
 
@@ -918,32 +918,6 @@ fn test_parameter_with_erased_scope_is_a_parameter() {
     assert_eq!(expr("T").into_erased_scope_refs().as_param(), Some(&ParamRef::inferring("T")));
 }
 
-/// A type that can't be evaluated until its parameters are inferred is still a supertype of itself.
-#[test]
-fn test_unevaluated_types_are_supertypes_of_themselves() {
-    for signature in [
-        "<P extends {a: Any}>(P) -> (P['a'])",
-        "<P extends {}, Q extends keyof P>(P, Q) -> (P[Q])",
-        "<P>(P) -> (P | Unit)",
-        "<P>(P) -> (P extends Unit ? Integer : P)",
-        "<P extends {}>(P) -> (P & {a: Integer})",
-        "<P extends {}>(P) -> ({[K in keyof P]: Array<K>})",
-        "<P>(P) -> (P + 1)",
-    ] {
-        let signature = expr(signature);
-        assert_eq!(signature.supertype_of_naive(&signature), SupertypeResult::Supertype, "{signature:?}");
-    }
-
-    let scope = ScopePointer::new("<T, U>".parse().unwrap());
-    let supertype_of = |parent: &str, child: &str| expr(parent).supertype_of(&expr(child), &scope, &scope);
-    assert_eq!(supertype_of("(T['a']) | Unit", "T['a']"), SupertypeResult::Supertype);
-    assert_eq!(supertype_of("T | Unit", "T"), SupertypeResult::Supertype);
-    assert_eq!(supertype_of("T['a']", "T['b']"), SupertypeResult::Unknown);
-    assert_eq!(supertype_of("T['a']", "U['a']"), SupertypeResult::Unknown);
-    let other_scope = ScopePointer::new("<T>".parse().unwrap());
-    assert_eq!(expr("T['a']").supertype_of(&expr("T['a']"), &scope, &other_scope), SupertypeResult::Unknown);
-}
-
 /// One level per arm overflowed the stack.
 #[test]
 fn test_a_union_of_many_arms_is_shallow() {
@@ -969,4 +943,50 @@ fn test_a_union_of_many_arms_is_shallow() {
     let fields = (0..1000).map(|i| (format!("f{i}"), ScopedTypeExpr::Any)).collect();
     let record = TypeExpr::Constructor { inner: DemoType::Record, parameters: fields };
     assert!(depth(&TypeExpr::KeyOf(Box::new(record)).normalize_naive()) <= 10);
+}
+
+/// The outputs can't be evaluated, because the parameters of a signature are never inferred.
+#[test]
+fn test_generic_signatures_are_supertypes_of_themselves() {
+    for signature in [
+        "<P extends {a: Any}>(P) -> (P['a'])",
+        "<P extends {}, Q extends keyof P>(P, Q) -> (P[Q])",
+        "<P>(P) -> (P | Unit)",
+        "<P>(P) -> (P extends Unit ? Integer : P)",
+        "<P extends {}>(P) -> (P & {a: Integer})",
+        "<P extends {}>(P) -> ({[K in keyof P]: Array<K>})",
+        "<P>(P) -> (P + 1)",
+    ] {
+        let parent = expr(&format!("{{f: {signature}}}"));
+        let child = expr(&format!("{{f: {signature}, g: Integer}}"));
+        assert_eq!(parent.supertype_of_naive(&child), SupertypeResult::Supertype, "{signature}");
+    }
+
+    // `T` can be another parameter in another scope.
+    let signature = expr("<P>(P) -> (P | T)");
+    let scope = || ScopePointer::new("<T>".parse().unwrap());
+    let one_scope = scope();
+    assert_eq!(signature.supertype_of(&signature, &one_scope, &one_scope), SupertypeResult::Supertype);
+    assert_eq!(signature.supertype_of(&signature, &one_scope, &scope()), SupertypeResult::Unknown);
+}
+
+/// A field is only missing from the child if nothing in it matters: looking into it on every level doubled the time.
+#[test]
+fn test_missing_field_with_a_deeply_nested_type() {
+    let record = |field: &str, t: &ScopedTypeExpr<DemoType>| TypeExpr::Constructor {
+        inner: DemoType::Record,
+        parameters: [(field.to_string(), t.clone())].into(),
+    };
+    let nested = (0..12).fold(expr("Integer"), |t, _| record("k", &t).union_with(record("l", &t)));
+    let start = Instant::now();
+    assert!(nested.supertype_of_naive(&nested).is_supertype());
+    // About 10 ms in debug, 2 s when every record was normalized.
+    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+}
+
+#[test]
+fn test_bounded_arm_of_an_optional_field() {
+    let is_optional = |field: &str| expr(field).is_optional_in_constructor(&ScopePointer::new_root());
+    assert!(is_optional("(=Unit) | Integer"));
+    assert!(!is_optional("(Integer..Any) | Integer"));
 }

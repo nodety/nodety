@@ -295,32 +295,21 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         child_scope: &ScopePointer<T>,
     ) -> Result<(), NoSupertypeReason<D>> {
         let result = self.supertype_of_evaluated(child, parent_scope, child_scope);
-        if matches!(result, Err(NoSupertypeReason::Unknown)) && self.has_arm(child, parent_scope, child_scope) {
-            return Ok(());
+        // The parameters a signature defines are never inferred, so an output like `P['a']` is never known. The signature
+        // is a supertype of itself all the same.
+        if matches!(result, Err(NoSupertypeReason::Unknown))
+            && matches!(self, TypeExpr::NodeSignature(sig) if !sig.parameters.is_empty())
+        {
+            let parent = self.clone().into_scoped();
+            let (child, child_scope) = child.clone().into_scoped().resolve_references(child_scope);
+            if parent == child && (*parent_scope == child_scope || !parent.references_external_type_param()) {
+                return Ok(());
+            }
         }
         result
     }
 
-    /// Whether `other` is `self` or an arm of it, going by what they normalize to. That is a supertype also as long as
-    /// they can't be evaluated: `T['a'] | Unit` of `T['a']`, whatever `T` is.
-    fn has_arm<R2: AsScopedRef<T>>(
-        &self,
-        other: &TypeExpr<T, R2>,
-        scope: &ScopePointer<T>,
-        other_scope: &ScopePointer<T>,
-    ) -> bool {
-        let other = other.normalize(other_scope);
-        // The same reference means the same parameter only in the same scope.
-        if scope != other_scope && other.references_external_type_param() {
-            return false;
-        }
-        let normalized = self.normalize(scope);
-        let mut has_arm = normalized == other;
-        normalized.traverse_union_non_context_sensitive(&mut |arm| has_arm |= *arm == other);
-        has_arm
-    }
-
-    /// [Self::supertype_of_impl], where a type that can't be evaluated yet is [NoSupertypeReason::Unknown].
+    /// [Self::supertype_of_impl] going by what the types evaluate to.
     fn supertype_of_evaluated<D: SupertypeDiagnostics<T>, R2: AsScopedRef<T>>(
         &self,
         child: &TypeExpr<T, R2>,
@@ -673,28 +662,38 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
     ///
     /// Uninferred type parameters are not optional.
     ///
-    /// Only ever called on a single (missing) constructor parameter, so widening it here (rather
-    /// than threading `R` through `traverse`/`traverse_union`, which inline already-scoped inferred
-    /// type parameters and so can't stay generic over `R`) is a small, bounded cost.
-    ///
     /// A bounded `L..U` is optional if `L` is: the field may only be missing if its writer accepts that.
     pub fn is_optional_in_constructor(&self, scope: &ScopePointer<T>) -> bool {
-        if let TypeExpr::Bounded { lower, .. } = self {
-            return lower.is_optional_in_constructor(scope);
+        match self {
+            TypeExpr::Type(t) => t.optional_in_constructor(),
+            TypeExpr::Any => T::any_optional_in_constructor(),
+            TypeExpr::Union(a, b) => a.is_optional_in_constructor(scope) || b.is_optional_in_constructor(scope),
+            TypeExpr::Bounded { lower, .. } => lower.is_optional_in_constructor(scope),
+            // Like its inner type if it has no parameters.
+            TypeExpr::Constructor { inner, parameters } => parameters.is_empty() && inner.optional_in_constructor(),
+            TypeExpr::NodeSignature(_) | TypeExpr::PortTypes(_) | TypeExpr::Never => false,
+            TypeExpr::Ref(r) => match r.view() {
+                ScopedRefView::ScopedExpr { expr, scope } => expr.is_optional_in_constructor(scope),
+                ScopedRefView::Param(param) => scope
+                    .lookup_inferred_ref(&param.param_id)
+                    .is_some_and(|(inferred, scope)| inferred.is_optional_in_constructor(scope)),
+            },
+            // Computed, possibly to a union. What can't be computed yet is not optional.
+            TypeExpr::Operation { .. }
+            | TypeExpr::KeyOf(_)
+            | TypeExpr::Index { .. }
+            | TypeExpr::Intersection(..)
+            | TypeExpr::Conditional(_)
+            | TypeExpr::Mapped(_) => match self.normalize(scope) {
+                TypeExpr::Operation { .. }
+                | TypeExpr::KeyOf(_)
+                | TypeExpr::Index { .. }
+                | TypeExpr::Intersection(..)
+                | TypeExpr::Conditional(_)
+                | TypeExpr::Mapped(_) => false,
+                computed => computed.is_optional_in_constructor(scope),
+            },
         }
-        let scoped: ScopedTypeExpr<T> = self.clone().into_scoped();
-        let mut is_optional = false;
-        scoped.traverse_union(scope, &mut |traversal_expr, traversal_scope| {
-            is_optional |= match traversal_expr.normalize(traversal_scope) {
-                TypeExpr::Type(t) => t.optional_in_constructor(),
-                TypeExpr::Any => T::any_optional_in_constructor(),
-                // A computed type or a scope portal can turn out to be a union.
-                union @ TypeExpr::Union(..) => union.is_optional_in_constructor(traversal_scope),
-                TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr, scope }) => expr.is_optional_in_constructor(&scope),
-                _ => false,
-            };
-        });
-        is_optional
     }
 }
 
@@ -713,6 +712,23 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     _ => None,
                 }
             }
+        }
+    }
+}
+
+impl<T: Type> ScopedTypeExpr<T> {
+    /// What `self` stands for if it is a scope portal or an inferred parameter, with the scope to read it in.
+    fn resolve_references(mut self, scope: &ScopePointer<T>) -> (Self, ScopePointer<T>) {
+        let mut scope = ScopePointer::clone(scope);
+        loop {
+            (self, scope) = match self {
+                TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr, scope }) => (*expr, scope),
+                TypeExpr::Ref(ScopedTypeRef::Param(param)) => match scope.lookup_inferred(&param.param_id) {
+                    Some(inferred) => inferred,
+                    None => return (self, scope),
+                },
+                _ => return (self, scope),
+            };
         }
     }
 }

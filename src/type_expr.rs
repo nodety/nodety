@@ -18,7 +18,6 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
     fmt::Debug,
-    iter,
 };
 
 mod type_ref;
@@ -254,25 +253,27 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
         Self::bounded(t.clone(), t)
     }
 
-    /// Creates a union from a list of types.
+    /// Creates a union from a list of types, in their order.
     /// If the list of types is empty, returns [TypeExpr::Never].
     ///
-    /// The union is balanced, `(A | B) | (C | D)`: whatever walks it recurses once per level, and one level per arm
-    /// would overflow the stack for a thousand arms.
+    /// The union is a balanced tree, so that walking the arms of a large one doesn't overflow the stack.
     pub fn from_unions(unions: impl IntoIterator<Item = Self>) -> Self {
-        let mut arms: Vec<_> = unions.into_iter().collect();
-        while arms.len() > 1 {
-            let mut pairs = arms.into_iter();
-            arms = iter::from_fn(|| {
-                let first = pairs.next()?;
-                Some(match pairs.next() {
-                    Some(second) => first.union_with(second),
-                    None => first,
-                })
-            })
-            .collect();
+        fn balanced<T: Type, R: TypeRef>(
+            arms: &mut impl Iterator<Item = TypeExpr<T, R>>,
+            len: usize,
+        ) -> TypeExpr<T, R> {
+            if len == 1 {
+                return arms.next().expect("there are `len` arms");
+            }
+            let a = balanced(arms, len.div_ceil(2));
+            a.union_with(balanced(arms, len / 2))
         }
-        arms.pop().unwrap_or(TypeExpr::Never)
+        let arms: Vec<Self> = unions.into_iter().collect();
+        if arms.is_empty() {
+            return TypeExpr::Never;
+        }
+        let len = arms.len();
+        balanced(&mut arms.into_iter(), len)
     }
 
     /// Creates an intersection type from at least one type.
