@@ -451,8 +451,10 @@ impl<T: Type> Nodety<T> {
         let mut populated_inputs: HashSet<(NodeIndex, usize)> = HashSet::new();
 
         // Collect flows in topological order so that root nodes get inferred first
+        let mut position: HashMap<NodeIndex, usize> = HashMap::new();
         let mut topo = Topo::new(&self.program);
         while let Some(node_idx) = topo.next(&self.program) {
+            position.insert(node_idx, position.len());
             for edge in self.program.edges_directed(node_idx, Direction::Outgoing) {
                 populated_inputs.insert((edge.target(), edge.weight().target_port));
 
@@ -517,6 +519,10 @@ impl<T: Type> Nodety<T> {
                 });
             }
         }
+
+        // All flows into a node together, after those into the nodes before it: when its parameters get picked, those
+        // they wait for are inferred. Otherwise each node with several inputs could take another pass over all flows.
+        flows.sort_by_key(|flow| position.get(&flow.target_location.node_idx()).copied().unwrap_or(usize::MAX));
 
         // Effects are the least solution: a node's effects and what it handles start at `Never`, and the other candidates
         // (children, inputs) get unioned with it. Without this, the effects of a node without effectful children only
