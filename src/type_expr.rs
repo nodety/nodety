@@ -279,6 +279,10 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
 impl<T: Type> ScopedTypeExpr<T> {
     /// Wraps `expr` so that it gets read in `scope` instead of the surrounding scope.
     pub fn scope_portal(expr: ScopedTypeExpr<T>, scope: ScopePointer<T>) -> Self {
+        // A portal has its own scope already. Around it, another one would add up with every level of an intersection.
+        if let Self::Ref(ScopedTypeRef::ScopedExpr { .. }) = expr {
+            return expr;
+        }
         Self::Ref(ScopedTypeRef::scoped_expr(expr, scope))
     }
 }
