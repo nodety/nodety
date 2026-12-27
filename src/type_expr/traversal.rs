@@ -1,6 +1,6 @@
 use crate::{
     Type, TypeExpr,
-    scope::{GlobalParameterId, ScopePointer},
+    scope::{GlobalParameterId, Scope, ScopePointer, type_parameter::TypeParameter},
     type_expr::{ScopedTypeRef, TypeRef, subtyping::SupertypeResult},
 };
 use std::{borrow::Cow, collections::HashSet};
@@ -72,8 +72,8 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
     /// Calls `visit` for every type parameter `self` references, directly or through the inferred types of the
     /// parameters it references, with `None` for each reference that can't be looked up.
     ///
-    /// The parameters a signature within `self` defines, like `P` in `<P>(P) -> (P)`, are not visited: they belong to the
-    /// type and never get inferred.
+    /// The parameters a signature within `self` defines, like `P` in `<P>(P) -> (P)`, and the keys of mapped types are
+    /// visited as rigid: they belong to the type and never get inferred.
     ///
     /// Each parameter is visited and each inferred type walked once, so nested inferred types
     /// (`T2 = {a: T1, b: T1}`, `T3 = {a: T2, b: T2}`, ...) take linear instead of exponential time.
@@ -85,21 +85,26 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         let mut visited = HashSet::new();
         let mut pending = vec![(self.clone(), ScopePointer::clone(scope))];
         while let Some((mut expr, expr_scope)) = pending.pop() {
-            // The scopes `expr` is read in. Any other scope is one of a signature within it.
-            let mut outer_scopes = vec![ScopePointer::clone(&expr_scope)];
             // `traverse_mut` doesn't follow inferred types, so that each one gets walked only once here.
             expr.traverse_mut(
                 &expr_scope,
                 &mut |expr, traversal_scope, _is_tl_union| {
                     // Like `traverse`, walk a mapped type as what it evaluates to, so that its key parameter
                     // doesn't count as referenced.
-                    if let Self::Mapped(mapped) = expr
-                        && let Some(evaluated) = mapped.evaluate(traversal_scope)
-                    {
-                        *expr = evaluated;
+                    if let Self::Mapped(mapped) = expr {
+                        match mapped.evaluate(traversal_scope) {
+                            Some(evaluated) => *expr = evaluated,
+                            None => {
+                                let mut value_scope = Scope::new_child(traversal_scope);
+                                value_scope
+                                    .define(mapped.key_param, TypeParameter { rigid: true, ..Default::default() });
+                                let value = std::mem::take(&mut mapped.value);
+                                mapped.value = TypeExpr::scope_portal(value, ScopePointer::new(value_scope));
+                            }
+                        }
                     }
-                    if let Self::Ref(ScopedTypeRef::ScopedExpr { scope, .. }) = expr {
-                        outer_scopes.push(ScopePointer::clone(scope));
+                    if let Self::NodeSignature(sig) = expr {
+                        sig.parameters.values_mut().for_each(|parameter| parameter.rigid = true);
                     }
                     let Some(param) = expr.as_param() else { return };
                     let Some(param_scope) = traversal_scope.lookup_scope(&param.param_id) else {
@@ -107,9 +112,7 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                         return;
                     };
                     let id = GlobalParameterId { scope: param_scope, local_id: param.param_id };
-                    if !outer_scopes.iter().any(|scope| scope.lookup_global(&id).is_some())
-                        || !visited.insert(id.clone())
-                    {
+                    if !visited.insert(id.clone()) {
                         return;
                     }
                     if let Some(inferred) = id.scope.lookup_inferred(&id.local_id) {

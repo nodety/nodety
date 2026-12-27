@@ -687,6 +687,8 @@ fn test_parameter_bound_by_a_generic_signature_is_inferred() {
         ("<P>(P) -> (P)", "<P>(P) -> (P)"),
         ("(Any) -> (Integer)", "<P>(P) -> (Any)"),
         ("{f: <P>(P) -> (P)}", "{f: <P>(P) -> (P)}"),
+        ("(Any) -> ({a: Never})", "<P>(P) -> ({[K in keyof {a: Unit}]: P})"),
+        ("(Any) -> (Never)", "<P>(P) -> ({[K in keyof P]: K})"),
     ] {
         let source_node = sig_u(&format!("() -> ({source})"));
         let graph = graph(vec![source_node, sig_u(&format!("<T extends {bound}>(T) -> (T)"))], vec![(0, 1, 0, 0)]);
