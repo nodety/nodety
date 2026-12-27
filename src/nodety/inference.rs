@@ -7,7 +7,10 @@ use crate::{
     scope::{GlobalParameterId, LocalParamID, Scope, ScopePointer, type_parameter::TypeParameter},
     r#type::Type,
     type_expr::{
-        ScopedTypeExpr, TypeExpr, conditional::Conditional, node_signature::candidate::Candidate, traversal::Variance,
+        ScopedTypeExpr, TypeExpr,
+        conditional::Conditional,
+        node_signature::candidate::Candidate,
+        traversal::{Follow, Variance},
     },
 };
 use petgraph::graph::NodeIndex;
@@ -366,21 +369,9 @@ fn awaited_params<T: Type>(
 /// Tests if the candidate references `param`, also through the bounds of the uninferred parameters it references.
 /// Inferred from such a candidate, `param` would reference itself, and resolving it would never end.
 fn depends_on<T: Type>(candidate: &Candidate<T>, param: &GlobalParameterId<T>) -> bool {
-    let mut visited = HashSet::new();
-    let mut pending = candidate.t.referenced_params(&candidate.scope);
-    while let Some(id) = pending.pop() {
-        if id == *param {
-            return true;
-        }
-        if let Some((var, scope)) = id.scope.lookup(&id.local_id)
-            && !var.is_inferred()
-            && let Some(bound) = &var.parameter().bound
-            && visited.insert(id.clone())
-        {
-            pending.extend(bound.referenced_params(scope));
-        }
-    }
-    false
+    let mut depends = false;
+    candidate.t.visit_referenced_params(&candidate.scope, Follow::Bounds, &mut |id| depends |= id == Some(param));
+    depends
 }
 
 /// Tests if `from` waits for `to`, directly or through other uninferred parameters.
