@@ -408,6 +408,9 @@ fn a_type_computed_to_a_rigid_parameter_is_a_supertype_of_it() {
         assert_eq!(supertype(parent, "N + 1", &scope), SupertypeResult::Supertype, "{parent}");
         assert_eq!(supertype(parent, "N + 2", &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics), "{parent}");
     }
+    // The field `a` has to be `Unit` or missing.
+    let scope = rigid_scope("<rigid C extends {a: Integer}>");
+    assert_eq!(supertype("{a: Unit} & {}", "C", &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics));
 }
 
 /// `X` is written into the field `a`, which has the type `X`.

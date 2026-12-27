@@ -282,14 +282,17 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         self.supertype_of_impl::<DetailedSupertypeDiagnostics<T>, R2>(child, parent_scope, child_scope).into()
     }
 
-    fn is_equivalent<R2: AsScopedRef<T>>(
-        &self,
-        other: &TypeExpr<T, R2>,
-        scope: &ScopePointer<T>,
-        other_scope: &ScopePointer<T>,
-    ) -> bool {
-        self.supertype_of(other, scope, other_scope).is_supertype()
-            && other.supertype_of(self, other_scope, scope).is_supertype()
+    /// What `self` computes to if it is an intersection, index, `keyof`, conditional or mapped type. Not normalized:
+    /// that takes `{a: Unit} & {}` for `{}`.
+    fn computed(&self, scope: &ScopePointer<T>) -> Option<(ScopedTypeExpr<T>, ScopePointer<T>)> {
+        match self {
+            TypeExpr::Intersection(a, b) => TypeExpr::intersection(a, b, scope, scope),
+            TypeExpr::Index { expr, index } => expr.index(index, scope, scope),
+            TypeExpr::KeyOf(expr) => expr.keyof(scope),
+            TypeExpr::Conditional(conditional) => Some((conditional.distribute(scope)?, ScopePointer::clone(scope))),
+            TypeExpr::Mapped(mapped) => Some((mapped.evaluate(scope)?, ScopePointer::clone(scope))),
+            _ => None,
+        }
     }
 
     /// Determines wether or not other is a supertype of self.
@@ -352,19 +355,11 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                         return Ok(());
                     }
                 }
-                TypeExpr::Intersection(..)
-                | TypeExpr::Conditional(_)
-                | TypeExpr::Index { .. }
-                | TypeExpr::KeyOf(_)
-                | TypeExpr::Mapped(_) => {
-                    let computed = parent.normalize(&parent_scope);
-                    if std::mem::discriminant(&computed)
-                        != std::mem::discriminant(&parent.clone().into_owned().into_scoped())
-                    {
-                        return computed.supertype_of_impl::<D, R2>(child.as_ref(), &parent_scope, &child_scope);
+                parent => {
+                    if let Some((computed, computed_scope)) = parent.computed(&parent_scope) {
+                        return computed.supertype_of_impl::<D, R2>(child.as_ref(), &computed_scope, &child_scope);
                     }
                 }
-                _ => (),
             }
         }
 
