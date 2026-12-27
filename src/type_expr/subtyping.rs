@@ -411,6 +411,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     return keyof.supertype_of_impl::<D, R2>(child, &keyof_scope, &child_scope);
                 }
                 if let TypeExpr::KeyOf(child_expr) = child
+                    && !child_expr.as_ref().clone().into_scoped().contains_uninferred(&child_scope)
                     && parent_expr.is_equivalent(child_expr, &parent_scope, &child_scope)
                 {
                     return Ok(());

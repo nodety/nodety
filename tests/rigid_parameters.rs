@@ -487,4 +487,10 @@ fn a_rigid_key_indexes_the_type_it_belongs_to() {
     };
     assert_eq!(program("(C[N]) -> ()").errors(), []);
     assert_eq!(program("(Integer) -> ()").errors().len(), 1);
+
+    let rigid = rigid_scope("<rigid C extends {}>");
+    assert_eq!(supertype("keyof C", "keyof C", &rigid), SupertypeResult::Supertype);
+    // One that isn't inferred yet is no reason for a missing type to go unnoticed.
+    let uninferred = rigid_scope("<C extends {}>");
+    assert_eq!(supertype("keyof C", "keyof C", &uninferred), SupertypeResult::Unknown);
 }
