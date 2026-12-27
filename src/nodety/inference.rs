@@ -235,6 +235,12 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                 })
                 .collect();
             let cycle_of = if break_cycles { cycles(&awaited) } else { HashMap::new() };
+            // What flows into each parameter so far, for the parameters of a cycle that wait for it.
+            let lower_bounds: HashMap<_, _> = if break_cycles && config.respect_variance {
+                params.iter().map(|(param, _)| (param.id.clone(), param.candidates.clone())).collect()
+            } else {
+                HashMap::new()
+            };
             let mut progress = false;
             // The parameters this pass inferred. Candidates that waited for one of them were collected before it got
             // inferred, so they are stale (e.g. a union's covered arms couldn't be subtracted yet): they get collected
@@ -243,7 +249,7 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
             let mut inferred_in_pass: HashSet<GlobalParameterId<T>> = HashSet::new();
 
             // Candidate picking
-            if !step.allow_uninferred && !break_cycles {
+            if !step.allow_uninferred && (!break_cycles || ignore_hidden) {
                 // Each parameter after those it waits for, so that one pass infers all of them, whatever the order of the
                 // flows. Otherwise a chain of nodes could take a pass over all flows for each of its nodes.
                 let waits_for = params
@@ -309,6 +315,7 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                     {
                         continue;
                     }
+                    add_bounds_in_cycle(&mut param.candidates, &global_id, &lower_bounds);
                     retain_arms(&mut param.candidates, config, |candidate| {
                         !candidate.t.contains_uninferred(&candidate.scope)
                     });
@@ -453,9 +460,6 @@ fn retain_arms<T: Type>(
     config: &InferenceConfig<T>,
     keep: impl Fn(&Candidate<T>) -> bool,
 ) {
-    if candidates.iter().all(&keep) {
-        return;
-    }
     let mut kept = Vec::new();
     for candidate in candidates.drain(..) {
         if keep(&candidate) {
@@ -470,6 +474,42 @@ fn retain_arms<T: Type>(
         }
     }
     *candidates = kept;
+}
+
+/// Adds what flows into `param` through other parameters that aren't inferred yet: with `X` as a candidate for `T` and
+/// `String` as one for `X`, `T` gets the `String` too. `T` is inferred first where the two wait for each other, and
+/// `X` would no longer fit.
+fn add_bounds_in_cycle<T: Type>(
+    candidates: &mut Vec<Candidate<T>>,
+    param: &GlobalParameterId<T>,
+    lower_bounds: &HashMap<GlobalParameterId<T>, Vec<Candidate<T>>>,
+) {
+    let mut visited = HashSet::from([param.clone()]);
+    let mut pending = candidates.clone();
+    // Each type once: many parameters of a cycle can get the same one.
+    let mut found: Vec<Candidate<T>> = Vec::new();
+    while let Some(candidate) = pending.pop() {
+        if candidate.variance != Variance::Covariant {
+            continue;
+        }
+        candidate.t.traverse_union(&candidate.scope, &mut |arm, scope| {
+            let Some(param) = arm.as_param() else { return };
+            let Some(scope) = scope.lookup_scope(&param.param_id) else { return };
+            let id = GlobalParameterId { scope, local_id: param.param_id };
+            if visited.contains(&id) {
+                return;
+            }
+            for bound in lower_bounds.get(&id).into_iter().flatten() {
+                pending.push(bound.clone());
+                let is_known = bound.t.as_param().is_none() || !bound.t.contains_uninferred(&bound.scope);
+                if is_known && !found.contains(bound) {
+                    found.push(bound.clone());
+                }
+            }
+            visited.insert(id);
+        });
+    }
+    candidates.extend(found.into_iter().filter(|bound| bound.variance == Variance::Covariant));
 }
 
 /// Tests if `from` waits for `to`, directly or through other uninferred parameters.
