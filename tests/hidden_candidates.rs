@@ -1,6 +1,6 @@
 //! `Array<T>` against a source that isn't inferred yet says nothing about `T`, but it will: `T` waits for it.
 use crate::common::{expr, graph, sig_u};
-use nodety::inference::InferenceConfig;
+use nodety::{Node, Nodety, demo_type::DemoType, inference::InferenceConfig};
 use petgraph::graph::NodeIndex;
 
 mod common;
@@ -46,4 +46,20 @@ fn a_chain_of_hidden_types() {
 fn a_hidden_type_without_a_source() {
     let nodes = ["() -> (Array<Integer>)", "<X>() -> (X)", CONCAT];
     assert_eq!(output_of_last(&nodes, &[(1, 2, 0, 0), (0, 2, 0, 1)], "T"), "Integer");
+}
+
+/// What the second child raises is only known once its own `E` is. `R` was inferred from the first child alone.
+#[test]
+fn a_handled_effect_from_a_generic_child() {
+    let mut nodety = Nodety::<DemoType>::new();
+    let catcher = nodety.add_node(sig_u("<E, R>() -> (R) effects <E> handles <{kind: 'a', row: R}>")).unwrap();
+    let raise = |row: &str| sig_u(&format!("() -> () effects <{{kind: 'a', row: {row}}}>"));
+    nodety.add_node(Node::new_child(raise("Integer"), catcher)).unwrap();
+    let group = nodety.add_node(Node::new_child(sig_u("<E>() -> () effects <E>"), catcher)).unwrap();
+    nodety.add_node(Node::new_child(raise("Boolean"), group)).unwrap();
+
+    let scopes = nodety.infer(&InferenceConfig::default());
+    assert_eq!(nodety.validate(&scopes), vec![]);
+    let caught = expr("R").normalize(&scopes[&catcher]).force_remove_scope_portals();
+    assert_eq!(caught.to_string(), "Integer | Boolean");
 }

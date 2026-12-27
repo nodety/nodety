@@ -79,9 +79,7 @@ impl<T: Type> ScopedTypeExpr<T> {
                 // if the own_type has infer == false, no candidates get emitted from here.
                 let Some(own_param) = own_type.as_param() else {
                     // Only what flows in: a parameter is picked from its lower bounds if it has any.
-                    let source_var =
-                        source_type.as_param().and_then(|param| source_traversal_scope.lookup(&param.param_id));
-                    if variance == Variance::Covariant && source_var.is_some_and(|(var, _)| var.is_uninferred()) {
+                    if variance == Variance::Covariant && source_type.is_not_known_yet(source_traversal_scope) {
                         for id in own_type.referenced_params(own_traversal_scope) {
                             if own_scope.lookup_global(&id).is_some_and(|(var, _)| var.is_uninferred()) {
                                 param_mut(&mut params, id).hidden_by.push(candidate());
@@ -111,6 +109,22 @@ impl<T: Type> ScopedTypeExpr<T> {
             },
         );
         params
+    }
+}
+
+impl<T: Type> ScopedTypeExpr<T> {
+    /// Whether it depends on uninferred parameters what kind of type this is, unlike `Array<X>`, which is an array.
+    fn is_not_known_yet(&self, scope: &ScopePointer<T>) -> bool {
+        let is_computed = matches!(
+            self,
+            Self::Operation { .. }
+                | Self::Index { .. }
+                | Self::KeyOf(_)
+                | Self::Intersection(..)
+                | Self::Conditional(_)
+                | Self::Mapped(_)
+        );
+        (is_computed || self.as_param().is_some()) && self.contains_uninferred(scope)
     }
 }
 
