@@ -144,7 +144,7 @@ impl<T: Type> ScopePointer<T> {
 /// Type scope in the tree of types.
 /// Scopes are additive.
 /// - What was once defined cannot get undefined.
-/// - What was once inferred cannot get uninferred.
+/// - What was once inferred cannot get uninferred, until [`free_scopes`](crate::inference::free_scopes).
 #[derive(Debug, Clone)]
 pub struct Scope<T: Type> {
     parameters: HashMap<LocalParamID, RegisteredTypeVar<T>>,
@@ -365,6 +365,11 @@ impl<T: Type> Scope<T> {
         let self_iter = self.parameters.iter().map(|(id, var)| (*id, var));
         let parent_iter = self.parent.as_ref().map(|p| p.all_defined()).into_iter().flatten();
         Box::new(self_iter.chain(parent_iter))
+    }
+
+    /// Removes the inferred types, see [`free_scopes`](crate::inference::free_scopes).
+    pub(crate) fn take_inferred(&self) -> Vec<(ScopedTypeExpr<T>, ScopePointer<T>)> {
+        self.parameters.values().filter_map(|var| var.inferred.take()).collect()
     }
 
     pub fn parent(&self) -> &Option<ScopePointer<T>> {
