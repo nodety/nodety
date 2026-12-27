@@ -5,7 +5,7 @@ use nodety::{
     scope::{LocalParamID, Scope, ScopePointer, type_parameter::TypeParameter},
     type_expr::{NoRef, ParamRef, ScopedTypeExpr, ScopedTypeRef, TypeExpr, subtyping::SupertypeResult},
 };
-use std::str::FromStr;
+use std::{str::FromStr, time::Instant};
 
 mod common;
 
@@ -859,4 +859,25 @@ fn test_optional_arm_next_to_any_and_an_uninferred_parameter() {
     let field = TypeExpr::scope_portal(expr("T | Unit"), field_scope);
     let parent = TypeExpr::Constructor { inner: DemoType::Record, parameters: [("a".into(), field)].into() };
     assert_eq!(parent.supertype_of_naive(&expr("{}")), SupertypeResult::Supertype);
+}
+
+/// A field is only missing from the child if nothing in it matters: looking into it on every level doubled the time.
+#[test]
+fn test_missing_field_with_a_deeply_nested_type() {
+    let record = |field: &str, t: &ScopedTypeExpr<DemoType>| TypeExpr::Constructor {
+        inner: DemoType::Record,
+        parameters: [(field.to_string(), t.clone())].into(),
+    };
+    let nested = (0..34).fold(expr("Integer"), |t, _| record("k", &t).union_with(record("l", &expr("Integer"))));
+    let start = Instant::now();
+    assert!(nested.supertype_of_naive(&nested).is_supertype());
+    // Less than a ms in debug, over a minute when every record was normalized.
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+#[test]
+fn test_bounded_arm_of_an_optional_field() {
+    let is_optional = |field: &str| expr(field).is_optional_in_constructor(&ScopePointer::new_root());
+    assert!(is_optional("(=Unit) | Integer"));
+    assert!(!is_optional("(Integer..Any) | Integer"));
 }

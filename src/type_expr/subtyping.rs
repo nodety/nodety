@@ -641,28 +641,33 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
     ///
     /// Uninferred type parameters are not optional.
     ///
-    /// Only ever called on a single (missing) constructor parameter, so widening it here (rather
-    /// than threading `R` through `traverse`/`traverse_union`, which inline already-scoped inferred
-    /// type parameters and so can't stay generic over `R`) is a small, bounded cost.
-    ///
     /// A bounded `L..U` is optional if `L` is: the field may only be missing if its writer accepts that.
     pub fn is_optional_in_constructor(&self, scope: &ScopePointer<T>) -> bool {
-        if let TypeExpr::Bounded { lower, .. } = self {
-            return lower.is_optional_in_constructor(scope);
-        }
-        let scoped: ScopedTypeExpr<T> = self.clone().into_scoped();
-        let mut is_optional = false;
-        scoped.traverse_union(scope, &mut |traversal_expr, traversal_scope| {
-            is_optional |= match traversal_expr.normalize(traversal_scope) {
-                TypeExpr::Type(t) => t.optional_in_constructor(),
-                TypeExpr::Any => T::any_optional_in_constructor(),
-                // A computed type or a scope portal can turn out to be a union.
-                union @ TypeExpr::Union(..) => union.is_optional_in_constructor(traversal_scope),
-                TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr, scope }) => expr.is_optional_in_constructor(&scope),
+        match self {
+            TypeExpr::Type(t) => t.optional_in_constructor(),
+            TypeExpr::Any => T::any_optional_in_constructor(),
+            TypeExpr::Union(a, b) => a.is_optional_in_constructor(scope) || b.is_optional_in_constructor(scope),
+            TypeExpr::Bounded { lower, .. } => lower.is_optional_in_constructor(scope),
+            // Like its inner type if it has no parameters.
+            TypeExpr::Constructor { inner, parameters } => parameters.is_empty() && inner.optional_in_constructor(),
+            TypeExpr::NodeSignature(_) | TypeExpr::PortTypes(_) | TypeExpr::Never => false,
+            TypeExpr::Ref(r) => match r.view() {
+                ScopedRefView::ScopedExpr { expr, scope } => expr.is_optional_in_constructor(scope),
+                ScopedRefView::Param(param) => scope
+                    .lookup_inferred(&param.param_id)
+                    .is_some_and(|(inferred, scope)| inferred.is_optional_in_constructor(&scope)),
+            },
+            // Computed, possibly to a union. What can't be computed yet is not optional.
+            _ => match self.normalize(scope) {
+                computed @ (TypeExpr::Type(_)
+                | TypeExpr::Any
+                | TypeExpr::Union(..)
+                | TypeExpr::Bounded { .. }
+                | TypeExpr::Constructor { .. }
+                | TypeExpr::Ref(_)) => computed.is_optional_in_constructor(scope),
                 _ => false,
-            };
-        });
-        is_optional
+            },
+        }
     }
 }
 
