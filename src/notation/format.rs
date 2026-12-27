@@ -28,9 +28,10 @@ pub trait FormattableType: Type {
     fn format_operator(operator: &Self::Operator, f: &mut fmt::Formatter<'_>) -> fmt::Result;
 }
 
-/// Formats a string for use in type notation (quotes and escapes if needed).
+/// Formats a string for use in type notation (quotes and escapes if needed). Unquoted only if it parses as an
+/// identifier.
 pub fn format_string(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric()) {
+    if s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric()) {
         s.to_string()
     } else {
         format!("\"{}\"", escape_string_content(s))
@@ -141,7 +142,7 @@ impl FormattableType for DemoType {
                 Ok(())
             }
             Self::Sortable => Ok(write!(f, "Sortable")?),
-            Self::String(Some(literal)) => Ok(write!(f, "\"{literal}\"")?),
+            Self::String(Some(literal)) => Ok(write!(f, "\"{}\"", escape_string_content(literal))?),
             Self::String(None) => Ok(write!(f, "String")?),
             Self::Unit => Ok(write!(f, "Unit")?),
             Self::SI(unit, scale) => {

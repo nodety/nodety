@@ -177,3 +177,13 @@ fn test_format_concrete_node_signature() {
     let sig = NodeSignature::<DemoType>::from_str("(Integer) -> (String)").unwrap().try_into_concrete().unwrap();
     assert_eq!("(Integer) -> (String)", format!("{sig}"));
 }
+
+#[test]
+fn test_format_quotes_what_is_no_identifier() {
+    for notation in [r#"{"1": Integer}"#, r#"{"2nd": Integer}"#, r#"{"größe": Integer}"#, r#""a \"quoted\" \\ word""#]
+    {
+        let expr = expr_u(notation);
+        assert_eq!(notation, expr.to_string());
+        assert_eq!(expr, expr_u(&expr.to_string()));
+    }
+}
