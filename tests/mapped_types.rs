@@ -199,3 +199,10 @@ fn test_mapped_union_fits_a_union_parent() {
     assert!(matches!(parent.supertype_of(&child, &root, &root), SupertypeResult::Supertype));
     assert!(!matches!(expr("{a: Array<'a'>}").supertype_of(&child, &root, &root), SupertypeResult::Supertype));
 }
+
+/// Everywhere but as a parent in subtyping, a bounded type behaves like its upper bound.
+#[test]
+fn test_mapped_type_over_a_bounded_field() {
+    let mapped = expr("{[K in keyof ({f: ={a: Integer}}['f'])]: Array<K>}");
+    assert_eq!(mapped.normalize_naive(), expr("{a: Array<'a'>}"));
+}

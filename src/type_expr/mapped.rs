@@ -104,6 +104,7 @@ impl<T: Type, R: AsScopedRef<T>> Mapped<T, R> {
                 Box::new(self.map_fields(a, source_scope, scope)?),
                 Box::new(self.map_fields(b, source_scope, scope)?),
             )),
+            TypeExpr::Bounded { upper, .. } => self.map_fields(upper, source_scope, scope),
             TypeExpr::Type(_) | TypeExpr::Any | TypeExpr::Never => Some(source.clone()),
             TypeExpr::Ref(r) => match r.view() {
                 ScopedRefView::Param(param) => {
