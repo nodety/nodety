@@ -9,6 +9,7 @@ use nodety::{
     type_expr::ScopedTypeExpr,
     validation::ValidationErrorKind,
 };
+use petgraph::graph::NodeIndex;
 use std::collections::HashSet;
 
 mod common;
@@ -49,4 +50,18 @@ fn nested_inferred_types_are_walked_once() {
     assert!(deepest.references(&HashSet::from([root]), &scope));
     assert!(deepest.contains_uninferred(&scope));
     assert_eq!(deepest.referenced_params(&scope).len(), DEPTH as usize + 1);
+}
+
+/// Both parameters of the target take the uninferred type of the source. Inferring that type from `U` would make the
+/// bound of `U` reference `U` itself: `U extends T`, `T = S`, `S = U`.
+///  <S>           <T, U extends T>
+///  |  S| ----- |T                |
+///  |  S| ----- |U                |
+#[test]
+fn a_parameter_is_not_inferred_from_one_whose_bound_references_it() {
+    let nodety =
+        graph(vec![sig_u("<S>() -> (S)"), sig_u("<T, U extends T>(T, U) -> ()")], vec![(0, 1, 0, 0), (0, 1, 0, 1)]);
+    let scopes = nodety.infer(&InferenceConfig::default());
+    nodety.validate(&scopes);
+    assert!(!scopes[&NodeIndex::new(0)].is_inferred(&"S".into()));
 }
