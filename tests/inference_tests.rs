@@ -679,3 +679,19 @@ fn a_closure_with_a_wider_input_infers_the_parameters_next_to_it() {
     let inferred_t = scopes[&NodeIndex::from(1)].lookup_inferred(&LocalParamID::from("T")).unwrap();
     assert_eq!(inferred_t.0, Type(String(None)));
 }
+
+/// The parameter gets inferred to the type of the generic closure, which then has to be a supertype of the closure.
+#[test]
+fn test_generic_closure_flows_through_a_parameter() {
+    for (source, target) in [
+        ("() -> (<P>(P) -> (P))", "<T>(T) -> (T)"),
+        ("() -> ({f: <P>(P) -> (P)})", "<T>({f: T}) -> (T)"),
+        ("() -> (<P>(P) -> (P))", "<T extends (Integer) -> (Integer)>(T) -> (T)"),
+        ("() -> (<P>(P) -> (P))", "<T>(T | Unit) -> (T)"),
+        ("() -> (<P>(P) -> (P))", "((<P>(P) -> (P)) | Unit) -> ()"),
+    ] {
+        let graph = graph(vec![sig_u(source), sig_u(target)], vec![(0, 1, 0, 0)]);
+        let scopes = graph.infer(&InferenceConfig::default());
+        assert_eq!(graph.validate(&scopes), [], "{source} into {target}");
+    }
+}
