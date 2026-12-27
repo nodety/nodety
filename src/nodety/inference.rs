@@ -141,6 +141,29 @@ impl InferenceStep {
 
 pub type Scopes<T> = BTreeMap<NodeIndex, ScopePointer<T>>;
 
+/// Frees `scopes` and all the scopes they reach.
+///
+/// Dropping them is not enough: a parameter can be inferred to a type of another scope that refers back to it, and such
+/// a cycle keeps itself alive until the process ends.
+///
+/// Every scope reached loses its inferred types, so call this when nothing reads them anymore: in a [`ScopePointer`]
+/// kept from `scopes` all parameters are uninferred afterwards.
+pub fn free_scopes<T: Type>(scopes: Scopes<T>) {
+    let mut visited = HashSet::new();
+    let mut waiting: Vec<_> = scopes.into_values().collect();
+    while let Some(scope) = waiting.pop() {
+        if visited.contains(&scope) {
+            continue;
+        }
+        waiting.extend(scope.parent().clone());
+        for (inferred, inferred_scope) in scope.take_inferred() {
+            inferred.traverse(&inferred_scope, &mut |_, scope, _| waiting.push(ScopePointer::clone(scope)), false);
+            waiting.push(inferred_scope);
+        }
+        visited.insert(scope);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct InferenceConfig<T: Type> {
     /// The steps to perform the inference. (InferenceStep::default_steps() is usually the best choice)
