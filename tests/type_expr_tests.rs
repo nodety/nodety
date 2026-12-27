@@ -820,3 +820,25 @@ fn keyof_uses_exact_keys_once_parameter_is_inferred() {
     assert!(keys.supertype_of(&expr("'extra'"), &scope, &scope).is_supertype());
     assert!(matches!(keys.supertype_of(&expr("'missing'"), &scope, &scope), SupertypeResult::Unrelated(_)));
 }
+
+/// An intersection accepts what both of its sides accept, also where only one side is a constructor, where a side is a
+/// union of signatures and where both sides have the same signature.
+#[test]
+fn test_intersection_of_related_types_is_the_narrower_one() {
+    let cases = [
+        ("{a: Integer} & Countable", "{a: 1}"),
+        ("Countable & {a: Integer}", "{a: 1}"),
+        ("{x: Countable} & {x: {a: Integer}, y: Unit}", "{x: {a: 1}, y: Unit}"),
+        ("{f: (Integer) -> ()} & {f: (Integer) -> (), b: Integer}", "{f: (Integer) -> (), b: 1}"),
+        ("{f: (1) -> ()} & {f: (Integer) -> (), b: Integer}", "{f: (Integer) -> (), b: 1}"),
+        ("(((Integer) -> ()) | String) & (((Integer) -> ()) | Unit)", "(Integer) -> ()"),
+    ];
+    for (parent, child) in cases {
+        let (parent, child) = (expr(parent), expr(child));
+        assert_eq!(parent.supertype_of_naive(&child), SupertypeResult::Supertype, "{parent:?}");
+    }
+
+    assert_eq!(expr("{f: (1) -> ()} & {f: (Integer) -> ()}").normalize_naive(), expr("{f: (Integer) -> ()}"));
+    let unrelated = expr("{f: () -> (Integer)} & {f: () -> (String), b: Unit}").normalize_naive();
+    assert_eq!(unrelated, expr("{f: Never, b: Unit}"));
+}

@@ -1,7 +1,7 @@
 use crate::{
     scope::ScopePointer,
     r#type::Type,
-    type_expr::{AsScopedRef, ConstructorParams, ScopedRefView, ScopedTypeExpr, TypeExpr},
+    type_expr::{AsScopedRef, ConstructorParams, ScopedRefView, ScopedTypeExpr, TypeExpr, subtyping::SupertypeResult},
 };
 
 impl<T: Type, Ra: AsScopedRef<T>> TypeExpr<T, Ra> {
@@ -131,10 +131,11 @@ impl<T: Type, Ra: AsScopedRef<T>> TypeExpr<T, Ra> {
                 };
                 Some((intersection, ScopePointer::clone(scope_a)))
             }
-            (TypeExpr::Constructor { inner, .. }, TypeExpr::Type(inst)) if inner == inst => {
+            // Like in subtyping, a plain type takes a constructor whose inner type it takes.
+            (TypeExpr::Constructor { inner, .. }, TypeExpr::Type(inst)) if inst.supertype_of(inner) => {
                 Some((a.clone().into_scoped(), ScopePointer::clone(scope_a)))
             }
-            (TypeExpr::Type(inst), TypeExpr::Constructor { inner, .. }) if inner == inst => {
+            (TypeExpr::Type(inst), TypeExpr::Constructor { inner, .. }) if inst.supertype_of(inner) => {
                 Some((b.clone().into_scoped(), ScopePointer::clone(scope_b)))
             }
             (
@@ -184,14 +185,6 @@ impl<T: Type, Ra: AsScopedRef<T>> TypeExpr<T, Ra> {
                 TypeExpr::intersection(a, &key_type, scope_a, &key_scope)
             }
 
-            (TypeExpr::NodeSignature(_), _) | (_, TypeExpr::NodeSignature(_)) => {
-                Some((TypeExpr::Never, ScopePointer::new_root()))
-            }
-
-            (TypeExpr::PortTypes(_), _) | (_, TypeExpr::PortTypes(_)) => {
-                Some((TypeExpr::Never, ScopePointer::new_root()))
-            }
-
             // @Todo: Test this
             // type G = Prettify<({ a: number } | { b: number }) & ({ c: string } | { d: boolean })>;
             (TypeExpr::Union(a, b), c) => {
@@ -225,6 +218,25 @@ impl<T: Type, Ra: AsScopedRef<T>> TypeExpr<T, Ra> {
                         ScopePointer::new_root(),
                     ))
                 }
+            }
+
+            (TypeExpr::NodeSignature(_), TypeExpr::NodeSignature(_))
+            | (TypeExpr::PortTypes(_), TypeExpr::PortTypes(_)) => {
+                match (a.supertype_of(b, scope_a, scope_b), b.supertype_of(a, scope_b, scope_a)) {
+                    (SupertypeResult::Supertype, _) => Some((b.clone().into_scoped(), ScopePointer::clone(scope_b))),
+                    (_, SupertypeResult::Supertype) => Some((a.clone().into_scoped(), ScopePointer::clone(scope_a))),
+                    (SupertypeResult::Unrelated(_), SupertypeResult::Unrelated(_)) => {
+                        Some((TypeExpr::Never, ScopePointer::new_root()))
+                    }
+                    (SupertypeResult::Unknown, _) | (_, SupertypeResult::Unknown) => None,
+                }
+            }
+            (TypeExpr::NodeSignature(_), _) | (_, TypeExpr::NodeSignature(_)) => {
+                Some((TypeExpr::Never, ScopePointer::new_root()))
+            }
+
+            (TypeExpr::PortTypes(_), _) | (_, TypeExpr::PortTypes(_)) => {
+                Some((TypeExpr::Never, ScopePointer::new_root()))
             }
 
             (TypeExpr::Type(_), _) => Some((TypeExpr::Never, ScopePointer::clone(scope_a))),
