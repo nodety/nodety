@@ -167,16 +167,18 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
     let mut stop_after = config.stop_after.clone();
     let node_scopes = flow_scopes(&flows);
     for step in &config.steps {
-        // Optimization:
-        // All flows that don't contain any uninferred parameters won't produce
-        // any candidates and can thus be removed in the name of efficiency.
-        flows.retain(|flow| {
-            flow.source.contains_uninferred(&flow.source_scope) || flow.target.contains_uninferred(&flow.target_scope)
-        });
         // Set after a strict pass without progress: parameters then stop waiting for the parameters that in turn wait for
         // them. Such a cycle (e.g. a closure whose output depends on its input) can only be entered from outside.
         let mut break_cycles = false;
         loop {
+            // Optimization:
+            // All flows that don't contain any uninferred parameters won't produce
+            // any candidates and can thus be removed in the name of efficiency.
+            flows.retain(|flow| {
+                flow.source.contains_uninferred(&flow.source_scope)
+                    || flow.target.contains_uninferred(&flow.target_scope)
+            });
+
             // Candidate collection, in the order of the flows: picking one parameter changes the candidates of the
             // next ones, so hash order would make the result random.
             let mut all_candidates: Vec<(GlobalParameterId<T>, Vec<Candidate<T>>)> = Vec::new();
