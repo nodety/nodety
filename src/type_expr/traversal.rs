@@ -19,6 +19,15 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
     }
 }
 
+/// What [TypeExpr::visit_referenced_params] follows from a parameter to further ones.
+#[derive(Clone, Copy)]
+pub(crate) enum Follow {
+    /// Its inferred type.
+    Inferred,
+    /// Its inferred type, or its bound if it has none.
+    Bounds,
+}
+
 // Traversal functions cannot be generic over R because the visitor functions have to always accept
 // ScopedTypeExprs for walking inferred types.
 impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
@@ -130,18 +139,20 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
     /// references, each once. Parameters that can't be looked up are left out.
     pub fn referenced_params(&self, scope: &ScopePointer<T>) -> Vec<GlobalParameterId<T>> {
         let mut referenced = Vec::new();
-        self.visit_referenced_params(scope, &mut |id| referenced.extend(id.cloned()));
+        self.visit_referenced_params(scope, Follow::Inferred, &mut |id| referenced.extend(id.cloned()));
         referenced
     }
 
     /// Calls `visit` for every type parameter `self` references, directly or through the inferred types of the
-    /// parameters it references, with `None` for each reference that can't be looked up.
+    /// parameters it references, with `None` for each reference that can't be looked up. With [Follow::Bounds] also
+    /// through the bounds of the uninferred ones.
     ///
     /// Each parameter is visited and each inferred type walked once, so nested inferred types
     /// (`T2 = {a: T1, b: T1}`, `T3 = {a: T2, b: T2}`, ...) take linear instead of exponential time.
     pub(crate) fn visit_referenced_params(
         &self,
         scope: &ScopePointer<T>,
+        follow: Follow,
         visit: &mut impl FnMut(Option<&GlobalParameterId<T>>),
     ) {
         let mut visited = HashSet::new();
@@ -167,9 +178,12 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                     if !visited.insert(id.clone()) {
                         return;
                     }
-                    if let Some(inferred) = id.scope.lookup_inferred(&id.local_id) {
-                        pending.push(inferred);
-                    }
+                    pending.extend(match follow {
+                        Follow::Inferred => id.scope.lookup_inferred(&id.local_id),
+                        Follow::Bounds => {
+                            id.scope.lookup_bound(&id.local_id).map(|(bound, scope)| (bound.into_owned(), scope))
+                        }
+                    });
                     visit(Some(&id));
                 },
                 false,

@@ -11,7 +11,7 @@ use crate::{
             validate_type_parameters,
         },
         subtyping::SupertypeResult,
-        traversal::Variance,
+        traversal::{Follow, Variance},
     },
 };
 use std::{
@@ -576,7 +576,7 @@ impl<T: Type> ScopedTypeExpr<T> {
 
     pub fn contains_uninferred(&self, scope: &ScopePointer<T>) -> bool {
         let mut contains_uninferred = false;
-        self.visit_referenced_params(scope, &mut |id| {
+        self.visit_referenced_params(scope, Follow::Inferred, &mut |id| {
             contains_uninferred |=
                 id.is_none_or(|id| id.scope.lookup(&id.local_id).is_none_or(|(var, _)| var.is_uninferred()));
         });
