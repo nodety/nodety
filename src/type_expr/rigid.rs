@@ -126,7 +126,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             Self::Ref(r) => match r.view() {
                 ScopedRefView::Param(param) => {
                     let (var, param_scope) = scope.lookup(&param.param_id)?;
-                    if let Some((inferred, inferred_scope)) = var.inferred_ref() {
+                    if let Some((inferred, inferred_scope)) = var.inferred_ref().as_deref() {
                         return inferred.rigid_form(inferred_scope);
                     }
                     var.is_rigid()
@@ -169,7 +169,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             Self::Ref(r) => match r.view() {
                 ScopedRefView::Param(param) => {
                     let (var, param_scope) = scope.lookup(&param.param_id)?;
-                    if let Some((inferred, inferred_scope)) = var.inferred_ref() {
+                    if let Some((inferred, inferred_scope)) = var.inferred_ref().as_deref() {
                         return inferred.normalize_concrete_widened(inferred_scope);
                     }
                     if !var.is_rigid() {

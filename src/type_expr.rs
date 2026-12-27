@@ -337,7 +337,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             Self::Ref(r) => match r.view() {
                 ScopedRefView::Param(ParamRef { param_id, .. }) => {
                     let (registered, param_scope) = scope.lookup(param_id)?;
-                    if let Some((inferred, inferred_scope)) = registered.inferred_ref() {
+                    if let Some((inferred, inferred_scope)) = registered.inferred_ref().as_deref() {
                         return inferred.is_never(inferred_scope);
                     }
                     let (boundary, boundary_scope) = registered.get_boundary(param_scope);
@@ -402,7 +402,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     if registered.is_rigid() {
                         return Some(false);
                     }
-                    let (inferred, inferred_scope) = registered.inferred_ref()?;
+                    let inferred = registered.inferred_ref()?;
+                    let (inferred, inferred_scope) = &*inferred;
                     inferred.is_any(inferred_scope)
                 }
                 ScopedRefView::ScopedExpr { expr, scope } => expr.is_any(scope),

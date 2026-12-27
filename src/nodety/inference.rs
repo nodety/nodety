@@ -156,9 +156,10 @@ pub fn free_scopes<T: Type>(scopes: Scopes<T>) {
             continue;
         }
         waiting.extend(scope.parent().clone());
-        for (inferred, inferred_scope) in scope.take_inferred() {
-            inferred.traverse(&inferred_scope, &mut |_, scope, _| waiting.push(ScopePointer::clone(scope)), false);
-            waiting.push(inferred_scope);
+        for inferred in scope.take_inferred() {
+            let (inferred, inferred_scope) = &*inferred;
+            inferred.traverse(inferred_scope, &mut |_, scope, _| waiting.push(ScopePointer::clone(scope)), false);
+            waiting.push(ScopePointer::clone(inferred_scope));
         }
         visited.insert(scope);
     }

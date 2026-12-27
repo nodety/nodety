@@ -149,7 +149,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 
             Self::Ref(r) => match r.view() {
                 ScopedRefView::Param(param) => {
-                    if let Some((inferred, inferred_scope)) = scope.lookup_inferred_ref(&param.param_id) {
+                    if let Some((inferred, inferred_scope)) = scope.lookup_inferred_ref(&param.param_id).as_deref() {
                         // Through a portal: the parameters left in it are those of the scope it was inferred in.
                         normalize_portal(inferred, inferred_scope, &scope)
                     } else {

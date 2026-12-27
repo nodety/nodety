@@ -75,7 +75,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 //
                 // C will get inferred using the keyof(bound of T) Even when T is not yet inferred.
                 ScopedRefView::Param(param) => {
-                    let (inferred, scope) = scope.lookup_inferred_ref(&param.param_id)?;
+                    let inferred = scope.lookup_inferred_ref(&param.param_id)?;
+                    let (inferred, scope) = &*inferred;
                     inferred.keyof(scope)
                 }
                 ScopedRefView::ScopedExpr { expr, scope: portal } => expr.keyof(portal),

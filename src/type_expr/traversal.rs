@@ -251,9 +251,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
             Self::Type(_) => (),
 
             Self::Ref(ScopedTypeRef::Param(param)) => {
-                let Some((inferred, inferred_scope)) = scope.lookup_inferred_ref(&param.param_id) else {
+                let Some(inferred) = scope.lookup_inferred_ref(&param.param_id) else {
                     return;
                 };
+                let (inferred, inferred_scope) = &*inferred;
                 inferred.traverse(inferred_scope, walker, is_top_level_union);
             }
 
@@ -390,10 +391,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
 
             (Self::Ref(own_ref), other) => match own_ref {
                 ScopedTypeRef::Param(param) => {
-                    let Some((own_inferred, own_inferred_scope)) = own_scope.lookup_inferred_ref(&param.param_id)
-                    else {
+                    let Some(inferred) = own_scope.lookup_inferred_ref(&param.param_id) else {
                         return;
                     };
+                    let (own_inferred, own_inferred_scope) = &*inferred;
                     own_inferred.traverse_parallel(
                         other,
                         own_inferred_scope,
@@ -409,10 +410,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
             },
             (own, Self::Ref(other_ref)) => match other_ref {
                 ScopedTypeRef::Param(param) => {
-                    let Some((other_inferred, other_inferred_scope)) = other_scope.lookup_inferred_ref(&param.param_id)
-                    else {
+                    let Some(inferred) = other_scope.lookup_inferred_ref(&param.param_id) else {
                         return;
                     };
+                    let (other_inferred, other_inferred_scope) = &*inferred;
                     own.traverse_parallel(
                         other_inferred,
                         &own_scope,
