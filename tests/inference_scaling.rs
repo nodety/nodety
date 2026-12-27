@@ -70,3 +70,24 @@ fn test_an_empty_record_fits_a_record_of_optional_fields_after_a_generic_node() 
     let scopes = nodety.infer(&InferenceConfig::default());
     assert_eq!(nodety.validate(&scopes), []);
 }
+
+/// Each node here waits for its second input, which comes from an earlier node than its first one. The flows into it
+/// come together, after all flows into the nodes before it, so that one pass over them infers the whole graph.
+#[test]
+fn test_flows_are_ordered_by_the_node_they_go_into() {
+    let mut nodety = Nodety::new();
+    let source = nodety.add_node(sig("() -> (Integer)")).unwrap();
+    let mut before = [source, source];
+    for _ in 0..10 {
+        let generic = nodety.add_node(sig("<X>(X) -> (X)")).unwrap();
+        let join = nodety.add_node(sig("<X>(X, X) -> (X)")).unwrap();
+        nodety.add_edge(before[1], generic, Edge { source_port: 0, target_port: 0 }).unwrap();
+        nodety.add_edge(before[0], join, Edge { source_port: 0, target_port: 1 }).unwrap();
+        nodety.add_edge(generic, join, Edge { source_port: 0, target_port: 0 }).unwrap();
+        before = [before[1], join];
+    }
+    let flows = nodety.collect_flows(&nodety.build_scopes());
+    // The nodes were added in topological order.
+    assert_eq!(flows.len(), 30);
+    assert!(flows.is_sorted_by_key(|flow| flow.target_location.node_idx()), "{flows:?}");
+}
