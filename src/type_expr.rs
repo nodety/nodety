@@ -515,7 +515,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 impl<T: Type> ScopedTypeExpr<T> {
     pub fn validate(&self, scope: &ScopePointer<T>) -> Result<(), TypeExprValidationError> {
         let mut res = Ok(());
-        self.traverse(
+        // `traverse` would evaluate mapped types, which never ends if a bound is cyclic. Cycles are only found out here.
+        self.clone().traverse_mut(
             scope,
             &mut |expr, scope, _is_tl_union| {
                 if let Some(ParamRef { param_id, .. }) = expr.as_param()
@@ -543,35 +544,18 @@ impl<T: Type> ScopedTypeExpr<T> {
     /// Params that reference variables defined somewhere inside self are not included.
     pub fn collect_references_type_params(&self) -> HashSet<LocalParamID> {
         let mut params = HashSet::new();
-
-        self.traverse(
-            &ScopePointer::new_root(),
-            &mut |expr, scope, _is_tl_union| {
-                let Some(ParamRef { param_id, .. }) = expr.as_param() else {
-                    return;
-                };
-                if scope.lookup(param_id).is_none() {
-                    params.insert(*param_id);
-                }
-            },
-            false,
-        );
-
+        self.visit_written_params(&mut |param, is_external| {
+            if is_external {
+                params.insert(param.param_id);
+            }
+        });
         params
     }
 
     pub fn contains_type_param(&self) -> bool {
-        let mut contains_generic = false;
-        let dummy_scope = ScopePointer::new_root();
-        self.traverse(
-            &dummy_scope,
-            &mut |expr, _dummy_scope, _is_tl_union| {
-                contains_generic |= expr.as_param().is_some();
-            },
-            false,
-        );
-
-        contains_generic
+        let mut contains = false;
+        self.visit_written_params(&mut |_, _| contains = true);
+        contains
     }
 
     /// Tests if the expression references a type parameter that points outside of the expression itself.
@@ -579,42 +563,14 @@ impl<T: Type> ScopedTypeExpr<T> {
     /// `<T>(T) -> ()` => returns false because T is defined within the expression
     /// `T & {}` => returns true because T is defined outside of the expression
     pub fn references_external_type_param(&self) -> bool {
-        let mut contains_generic = false;
-        let dummy_scope = ScopePointer::new_root();
-        self.traverse(
-            &dummy_scope,
-            &mut |expr, scope, _is_tl_union| {
-                let Some(ParamRef { param_id, .. }) = expr.as_param() else {
-                    return;
-                };
-                if scope.lookup(param_id).is_none() {
-                    contains_generic = true;
-                } else {
-                    // If look up succeeds, the parameter must have been defined within self.
-                }
-            },
-            false,
-        );
-
-        contains_generic
+        let mut contains = false;
+        self.visit_written_params(&mut |_, is_external| contains |= is_external);
+        contains
     }
 
     pub fn contains_specific_type_param(&self, needle: &LocalParamID) -> bool {
         let mut contains = false;
-        let dummy_scope = ScopePointer::new_root();
-        self.traverse(
-            &dummy_scope,
-            &mut |expr, _dummy_scope, _is_tl_union| {
-                let Some(ParamRef { param_id, .. }) = expr.as_param() else {
-                    return;
-                };
-                if param_id == needle {
-                    contains = true;
-                }
-            },
-            false,
-        );
-
+        self.visit_written_params(&mut |param, _| contains |= param.param_id == *needle);
         contains
     }
 

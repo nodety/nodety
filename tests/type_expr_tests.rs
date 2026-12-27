@@ -823,6 +823,20 @@ fn keyof_uses_exact_keys_once_parameter_is_inferred() {
     assert!(matches!(keys.supertype_of(&expr("'missing'"), &scope, &scope), SupertypeResult::Unrelated(_)));
 }
 
+/// The source of the mapped type can't be evaluated without knowing `T`.
+#[test]
+fn test_parameters_in_the_source_of_a_mapped_type_are_found() {
+    let mapped = expr("{[K in keyof (T extends Unit ? {a: Unit} : {b: Unit})]: K}");
+    assert!(mapped.contains_type_param());
+    assert!(mapped.references_external_type_param());
+    assert!(mapped.contains_specific_type_param(&"T".into()));
+    assert!(!mapped.contains_specific_type_param(&"K".into()));
+    assert_eq!(mapped.collect_references_type_params(), ["T".into()].into());
+
+    assert!(!expr("{[K in keyof {a: Unit}]: K}").contains_type_param());
+    assert!(!expr("<T>(T) -> ({[K in keyof T]: T})").references_external_type_param());
+}
+
 /// The parameters of a generic child are inferred from the parent it flows into, also where the child's inputs are
 /// wider than the parent's.
 #[test]
