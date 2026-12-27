@@ -495,7 +495,13 @@ fn add_bounds_in_cycle<T: Type>(
             for bound in lower_bounds.get(&id).into_iter().flatten() {
                 pending.push(bound.clone());
                 let is_known = bound.t.as_param().is_none() || !bound.t.contains_uninferred(&bound.scope);
-                if is_known && !found.contains(bound) {
+                // The scope only matters for a type with parameters.
+                let is_same = |other: &Candidate<T>| {
+                    other.t == bound.t
+                        && other.variance == bound.variance
+                        && (other.scope == bound.scope || !bound.t.contains_type_param())
+                };
+                if is_known && !candidates.iter().chain(&found).any(is_same) {
                     found.push(bound.clone());
                 }
             }
