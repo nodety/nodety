@@ -319,20 +319,22 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         // A rigid child is compared as its bound below, but a union arm or what the parent computes to may be the rigid
         // child itself.
         if child.rigid_parent_form(&child_scope).is_some() {
-            match parent.as_ref() {
-                TypeExpr::Union(parent_a, parent_b) => {
-                    if [parent_a, parent_b]
-                        .into_iter()
-                        .any(|arm| arm.supertype_of_impl::<D, R2>(child.as_ref(), &parent_scope, &child_scope).is_ok())
-                    {
-                        return Ok(());
-                    }
-                }
-                parent => {
-                    if let Some((computed, computed_scope)) = parent.computed(&parent_scope) {
-                        return computed.supertype_of_impl::<D, R2>(child.as_ref(), &computed_scope, &child_scope);
-                    }
-                }
+            let fits =
+                |part: &TypeExpr<T, R>| part.supertype_of_impl::<D, R2>(&child, &parent_scope, &child_scope).is_ok();
+            if let TypeExpr::Union(parent_a, parent_b) = parent.as_ref()
+                && (fits(parent_a) || fits(parent_b))
+            {
+                return Ok(());
+            }
+            if let Some((computed, computed_scope)) = parent.computed(&parent_scope) {
+                return computed.supertype_of_impl::<D, R2>(&child, &computed_scope, &child_scope);
+            }
+            // An intersection with a rigid parameter is never computed.
+            if let TypeExpr::Intersection(parent_a, parent_b) = parent.as_ref()
+                && fits(parent_a)
+                && fits(parent_b)
+            {
+                return Ok(());
             }
         }
 
