@@ -98,8 +98,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                 &expr_scope,
                 &mut |expr, traversal_scope, _is_tl_union| {
                     // Like `traverse`, walk a mapped type as what it evaluates to, so that its key parameter
-                    // doesn't count as referenced.
-                    if let Self::Mapped(mapped) = expr
+                    // doesn't count as referenced. But not in search of a cycle: evaluating it reads the whole source, also
+                    // what the result leaves out.
+                    if matches!(follow, Follow::Inferred)
+                        && let Self::Mapped(mapped) = expr
                         && let Some(evaluated) = mapped.evaluate(traversal_scope)
                     {
                         *expr = evaluated;
