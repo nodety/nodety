@@ -11,11 +11,7 @@ use crate::{
     },
 };
 use petgraph::graph::NodeIndex;
-use petgraph::visit::IntoNodeReferences;
-use petgraph::{
-    Direction,
-    visit::{EdgeRef, Topo},
-};
+use petgraph::visit::{EdgeRef, IntoEdgeReferences, IntoNodeReferences};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug)]
@@ -211,7 +207,26 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
             let mut inferred_in_pass: HashSet<GlobalParameterId<T>> = HashSet::new();
 
             // Candidate picking
-            for ((global_id, mut candidates), param_flows) in all_candidates.into_iter().zip(flows_of) {
+            let mut picks: Vec<_> = all_candidates.into_iter().zip(flows_of).collect();
+            if !step.allow_uninferred && !break_cycles {
+                // Each parameter after those it waits for, so that one pass infers all of them, whatever the order of the
+                // flows. Otherwise a chain of nodes could take a pass over all flows for each of its nodes.
+                let waits_for = picks
+                    .iter()
+                    .map(|((id, candidates), _)| {
+                        // A candidate that references its own parameter is not picked, so it only counts without another.
+                        let (own, others): (Vec<_>, Vec<_>) = candidates
+                            .iter()
+                            .map(|candidate| awaited_params(candidate, &node_scopes, config))
+                            .partition(|awaited| awaited.contains(id));
+                        let awaited = if others.is_empty() { own } else { others };
+                        (id.clone(), awaited.into_iter().flatten().collect())
+                    })
+                    .collect();
+                let ranks = awaited_first(picks.iter().map(|((id, _), _)| id), &waits_for);
+                picks.sort_by_key(|((id, _), _)| ranks.get(id).copied());
+            }
+            for ((global_id, mut candidates), param_flows) in picks {
                 let Some((registered_param, param_scope)) = global_id.scope.lookup(&global_id.local_id) else {
                     continue;
                 };
@@ -383,6 +398,27 @@ fn awaits_transitively<T: Type>(
     false
 }
 
+/// The rank of each parameter in an order in which it comes after those it waits for, except in a cycle.
+fn awaited_first<'a, T: Type>(
+    ids: impl Iterator<Item = &'a GlobalParameterId<T>>,
+    awaited: &'a HashMap<GlobalParameterId<T>, Vec<GlobalParameterId<T>>>,
+) -> HashMap<GlobalParameterId<T>, usize> {
+    let mut visited = HashSet::new();
+    let mut ranks = HashMap::new();
+    for id in ids {
+        let mut pending = vec![(id, false)];
+        while let Some((id, awaited_are_ranked)) = pending.pop() {
+            if awaited_are_ranked {
+                ranks.insert(id.clone(), ranks.len());
+            } else if visited.insert(id) {
+                pending.push((id, true));
+                pending.extend(awaited.get(id).into_iter().flatten().map(|id| (id, false)));
+            }
+        }
+    }
+    ranks
+}
+
 impl<T: Type> Nodety<T> {
     /// # Panics
     /// if the node is not found in the program.
@@ -450,54 +486,46 @@ impl<T: Type> Nodety<T> {
         // contains node indices with their input indices.
         let mut populated_inputs: HashSet<(NodeIndex, usize)> = HashSet::new();
 
-        // Collect flows in topological order so that root nodes get inferred first
-        let mut position: HashMap<NodeIndex, usize> = HashMap::new();
-        let mut topo = Topo::new(&self.program);
-        while let Some(node_idx) = topo.next(&self.program) {
-            position.insert(node_idx, position.len());
-            for edge in self.program.edges_directed(node_idx, Direction::Outgoing) {
-                populated_inputs.insert((edge.target(), edge.weight().target_port));
+        for edge in self.program.edge_references() {
+            populated_inputs.insert((edge.target(), edge.weight().target_port));
 
-                let source_node = &self.program[edge.source()];
-                let target_node = &self.program[edge.target()];
+            let source_node = &self.program[edge.source()];
+            let target_node = &self.program[edge.target()];
 
-                let TypeExpr::PortTypes(source_ports) = &source_node.signature.outputs else { continue };
-                let TypeExpr::PortTypes(target_ports) = &target_node.signature.inputs else { continue };
+            let TypeExpr::PortTypes(source_ports) = &source_node.signature.outputs else { continue };
+            let TypeExpr::PortTypes(target_ports) = &target_node.signature.inputs else { continue };
 
-                let Some(source_port) = source_ports.get_port_type(edge.weight().source_port) else { continue };
-                let source_port = source_port.clone().into_scoped();
+            let Some(source_port) = source_ports.get_port_type(edge.weight().source_port) else { continue };
+            let source_port = source_port.clone().into_scoped();
 
-                let Some(target_port) = target_ports.get_port_type(edge.weight().target_port) else { continue };
-                let target_port = target_port.clone().into_scoped();
+            let Some(target_port) = target_ports.get_port_type(edge.weight().target_port) else { continue };
+            let target_port = target_port.clone().into_scoped();
 
-                if !source_port.contains_type_param() && !target_port.contains_type_param() {
-                    // If neither of these contains a type param, they won't take part in inference.
-                    continue;
-                }
-
-                let Some(source_scope) = scopes.get(&edge.source()) else { continue };
-                let Some(target_scope) = scopes.get(&edge.target()) else { continue };
-
-                flows.push(FlowWithMetadata {
-                    flow: Flow {
-                        source: source_port,
-                        target: target_port,
-                        source_scope: ScopePointer::clone(source_scope),
-                        target_scope: ScopePointer::clone(target_scope),
-                    },
-                    source_location: FlowSourceLocation::Output(edge.source(), edge.weight().source_port),
-                    target_location: FlowTargetLocation::Input {
-                        node_idx: edge.target(),
-                        input_idx: edge.weight().target_port,
-                    },
-                });
+            if !source_port.contains_type_param() && !target_port.contains_type_param() {
+                // If neither of these contains a type param, they won't take part in inference.
+                continue;
             }
+
+            let Some(source_scope) = scopes.get(&edge.source()) else { continue };
+            let Some(target_scope) = scopes.get(&edge.target()) else { continue };
+
+            flows.push(FlowWithMetadata {
+                flow: Flow {
+                    source: source_port,
+                    target: target_port,
+                    source_scope: ScopePointer::clone(source_scope),
+                    target_scope: ScopePointer::clone(target_scope),
+                },
+                source_location: FlowSourceLocation::Output(edge.source(), edge.weight().source_port),
+                target_location: FlowTargetLocation::Input {
+                    node_idx: edge.target(),
+                    input_idx: edge.weight().target_port,
+                },
+            });
         }
 
         // Apply default types for inputs that don't have an edge.
-        let mut topo = Topo::new(&self.program);
-        while let Some(node_idx) = topo.next(&self.program) {
-            let node = &self.program[node_idx];
+        for (node_idx, node) in self.program.node_references() {
             for (&input_idx, default_type) in &node.signature.default_input_types {
                 if populated_inputs.contains(&(node_idx, input_idx)) {
                     continue;
@@ -520,9 +548,12 @@ impl<T: Type> Nodety<T> {
             }
         }
 
-        // All flows into a node together, after those into the nodes before it: when its parameters get picked, those
-        // they wait for are inferred. Otherwise each node with several inputs could take another pass over all flows.
-        flows.sort_by_key(|flow| position.get(&flow.target_location.node_idx()).copied().unwrap_or(usize::MAX));
+        // The order of the flows can decide what a parameter becomes. By their target it doesn't depend on the order of the
+        // edges, and a part of the graph has the same order as the whole.
+        flows.sort_by_key(|flow| match flow.target_location {
+            FlowTargetLocation::Input { node_idx, input_idx } => (node_idx, input_idx),
+            FlowTargetLocation::Effects(node_idx) => (node_idx, usize::MAX),
+        });
 
         // Effects are the least solution: a node's effects and what it handles start at `Never`, and the other candidates
         // (children, inputs) get unioned with it. Without this, the effects of a node without effectful children only
