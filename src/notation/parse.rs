@@ -153,19 +153,16 @@ fn parse_unbounded_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> I
         return Ok((input, conditional.into()));
     }
 
-    let (rest, unions) = many0(preceded(ws0(char('|')), parse_atomic_type_expr)).parse(input)?;
-    if !unions.is_empty() {
+    if let Ok((rest, unions)) = many1(preceded(ws0(char('|')), parse_atomic_type_expr)).parse(input) {
         return Ok((rest, unions.into_iter().fold(first, TypeExpr::union_with)));
     }
 
-    let (rest, intersections) = many0(preceded(ws0(char('&')), parse_atomic_type_expr)).parse(input)?;
-    if !intersections.is_empty() {
+    if let Ok((rest, intersections)) = many1(preceded(ws0(char('&')), parse_atomic_type_expr)).parse(input) {
         return Ok((rest, intersections.into_iter().fold(first, TypeExpr::intersection_with)));
     }
 
     // Index accesses chain, so `a["x"]["y"]` nests left to right.
-    let (rest, indices) = many0(delimited(char('['), parse_type_expr, char(']'))).parse(input)?;
-    if !indices.is_empty() {
+    if let Ok((rest, indices)) = many1(delimited(char('['), parse_type_expr, char(']'))).parse(input) {
         let index = |expr, index| TypeExpr::Index { expr: Box::new(expr), index: Box::new(index) };
         return Ok((rest, indices.into_iter().fold(first, index)));
     }
@@ -204,7 +201,8 @@ fn parse_atomic_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> IRes
         && let Ok((rest, tail)) = parse_signature_tail(after_ports)
     {
         let (_, ports) = ports?;
-        return Ok((rest, tail.into_signature(TypeParameters::default(), ports.into_port_types()).into()));
+        let (inputs, default_input_types) = ports.into_port_types();
+        return Ok((rest, NodeSignature { inputs, default_input_types, ..tail }.into()));
     }
     if let Ok(custom) = T::parse(input) {
         return Ok(custom);
@@ -311,9 +309,9 @@ impl<T: Type, R: ParamTypeRef> PortList<'_, T, R> {
     }
 
     /// The expression if this reads as one in brackets, `(A)`.
-    fn into_brackets(mut self) -> Option<TypeExpr<T, R>> {
-        match (self.ports.pop()?, self.ports.is_empty(), self.varg) {
-            (Port { label: None, port_type, default: None }, true, None) => Some(port_type),
+    fn into_brackets(self) -> Option<TypeExpr<T, R>> {
+        match (<[_; 1]>::try_from(self.ports).ok()?, self.varg) {
+            ([Port { label: None, port_type, default: None }], None) => Some(port_type),
             _ => None,
         }
     }
@@ -341,43 +339,30 @@ fn parse_port_list<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&st
         .parse(input)
 }
 
-/// What follows the inputs of a signature.
-struct SignatureTail<T: Type, R: ParamTypeRef> {
-    outputs: TypeExpr<T, R>,
-    effects: Option<TypeExpr<T, R>>,
-    handles: Option<TypeExpr<T, R>>,
-}
-
-impl<T: Type, R: ParamTypeRef> SignatureTail<T, R> {
-    fn into_signature(
-        self,
-        parameters: TypeParameters<T, R>,
-        (inputs, default_input_types): PortTypesWithDefaults<T, R>,
-    ) -> NodeSignature<T, R> {
-        NodeSignature {
-            parameters,
-            inputs,
-            outputs: self.outputs,
-            default_input_types,
-            effects: self.effects.unwrap_or(TypeExpr::Never),
-            handles: self.handles.unwrap_or(TypeExpr::Never),
-        }
-    }
-}
-
-fn parse_signature_tail<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, SignatureTail<T, R>> {
+/// What follows the inputs of a signature, as a signature without inputs and type parameters.
+fn parse_signature_tail<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, NodeSignature<T, R>> {
     (
         preceded(ws0(tag("->")), parse_sig_input_output),
         opt(preceded(keyword("effects"), parse_effects)),
         opt(preceded(keyword("handles"), parse_effects)),
     )
-        .map(|((outputs, _discarded_default_outputs), effects, handles)| SignatureTail { outputs, effects, handles })
+        .map(|((outputs, _discarded_default_outputs), effects, handles)| NodeSignature {
+            outputs,
+            effects: effects.unwrap_or(TypeExpr::Never),
+            handles: handles.unwrap_or(TypeExpr::Never),
+            ..Default::default()
+        })
         .parse(input)
 }
 
 fn parse_node_signature<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, NodeSignature<T, R>> {
     (opt(parse_type_parameter_declarations), preceded(space0, parse_sig_input_output), parse_signature_tail)
-        .map(|(parameters, inputs, tail)| tail.into_signature(parameters.unwrap_or_default(), inputs))
+        .map(|(parameters, (inputs, default_input_types), tail)| NodeSignature {
+            parameters: parameters.unwrap_or_default(),
+            inputs,
+            default_input_types,
+            ..tail
+        })
         .parse(input)
 }
 
