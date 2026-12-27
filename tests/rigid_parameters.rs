@@ -413,6 +413,17 @@ fn an_intersection_with_a_rigid_parameter_is_a_subtype_of_its_sides() {
     for parent in ["D", "String", "{a: String}", "{place: String}", "{b: Integer}", "C & {place: String}", "C & D"] {
         assert_eq!(supertype(parent, child, &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics), "{parent}");
     }
+    // The field is there, with another type.
+    for (parent, child) in [
+        ("{b: Unit}", "{b: String} & D"),
+        ("{a: Unit}", "{} & C"),
+        ("{b: Unit} | String", "D & {b: String}"),
+        ("{b: Unit} & D", "{b: String} & D"),
+        ("{x: {b: Unit}}", "{x: {b: String}} & D"),
+    ] {
+        assert_eq!(supertype(parent, child, &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics), "{parent}");
+    }
+    assert_eq!(supertype("{x: C}", "{x: C} & D", &scope), SupertypeResult::Supertype);
     assert_eq!(supertype("C & D", "{a: 1}", &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics));
 }
 

@@ -3,7 +3,7 @@ use crate::{
     r#type::Type,
     type_expr::{
         AsScopedRef, ErasedScopedTypeRef, NoRef, ParamRef, RigidTypeExpr, ScopedRefView, ScopedTypeExpr, ScopedTypeRef,
-        TypeExpr,
+        TypeExpr, rigid::WidenedFields,
     },
 };
 use std::fmt::Debug;
@@ -918,11 +918,15 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
         }
         _ => (),
     }
-    let widened = match child {
-        TypeExpr::Intersection(a, b) => {
-            let [a, b] = [a, b].map(|side| side.widen_rigid_parameters(child_scope));
-            TypeExpr::intersection(&a, &b, child_scope, child_scope)
-        }
+    let widened: Vec<_> = match child {
+        // Also with the parameters in the fields widened, as two fields may have such an intersection again.
+        TypeExpr::Intersection(a, b) => [WidenedFields::Keep, WidenedFields::Widen]
+            .into_iter()
+            .filter_map(|fields| {
+                let [a, b] = [a, b].map(|side| side.widen_rigid_parameters(child_scope, fields));
+                TypeExpr::intersection(&a, &b, child_scope, child_scope)
+            })
+            .collect(),
         TypeExpr::Index { expr, index } => {
             if let TypeExpr::Index { expr: parent_expr, index: parent_index } = parent
                 && parent_expr.is_equivalent(expr, parent_scope, child_scope)
@@ -930,31 +934,63 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
             {
                 return Ok(());
             }
-            let index = index.widen_rigid_parameters(child_scope);
+            let index = index.widen_rigid_parameters(child_scope, WidenedFields::Widen);
             // The bound says nothing about other fields.
             let is_field = expr.surely_has_fields(&index, child_scope, child_scope);
-            let expr = expr.widen_rigid_parameters(child_scope);
-            if is_field { expr.index(&index, child_scope, child_scope) } else { None }
+            let expr = expr.widen_rigid_parameters(child_scope, WidenedFields::Keep);
+            if is_field { expr.index(&index, child_scope, child_scope) } else { None }.into_iter().collect()
         }
         TypeExpr::Mapped(mapped) => mapped
-            .widen_rigid_source(child_scope)
+            .widen_rigid_source(child_scope, WidenedFields::Keep)
             .evaluate(child_scope)
-            .map(|widened| (widened, ScopePointer::clone(child_scope))),
-        _ => None,
+            .map(|widened| (widened, ScopePointer::clone(child_scope)))
+            .into_iter()
+            .collect(),
+        _ => vec![],
     };
     // Both intersections as lists, so that a nested one isn't compared again on every level.
     let child_sides = match child {
         TypeExpr::Intersection(..) => intersection_sides(child, child_scope),
         _ => vec![],
     };
-    for (parent, parent_scope) in &intersection_sides(parent, parent_scope) {
-        if child_sides.iter().any(|(side, scope)| parent.supertype_of(side, parent_scope, scope).is_supertype()) {
-            continue;
+    let parent_sides = intersection_sides(parent, parent_scope);
+    for (side, side_scope) in &parent_sides {
+        match side {
+            // One side of the child alone doesn't tell: `{b: Unit}` takes a side without the field `b`, but not the
+            // intersection if another side has it.
+            TypeExpr::Constructor { .. }
+            | TypeExpr::Type(_)
+            | TypeExpr::NodeSignature(_)
+            | TypeExpr::PortTypes(_)
+            | TypeExpr::Any
+            | TypeExpr::Never => (),
+            TypeExpr::Ref(_) => {
+                if child_sides.iter().any(|(own, scope)| side.supertype_of(own, side_scope, scope).is_supertype()) {
+                    continue;
+                }
+            }
+            // Its arms or what it computes to.
+            side if parent_sides.len() > 1 => {
+                side.supertype_of_impl::<D, Rc>(child, side_scope, child_scope)?;
+                continue;
+            }
+            side => {
+                let computes_later = !matches!(side, TypeExpr::Union(..) | TypeExpr::Bounded { .. });
+                if computes_later
+                    && child_sides.iter().any(|(own, scope)| side.supertype_of(own, side_scope, scope).is_supertype())
+                {
+                    continue;
+                }
+            }
         }
-        let (widened, widened_scope) = widened.as_ref().ok_or(Unknown)?;
-        parent
-            .supertype_of_impl::<D, ScopedTypeRef<T>>(widened, parent_scope, widened_scope)
-            .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, child, None)))?;
+        let mut result = Err(Unknown);
+        for (widened, widened_scope) in &widened {
+            result = side.supertype_of_impl::<D, ScopedTypeRef<T>>(widened, side_scope, widened_scope);
+            if result.is_ok() {
+                break;
+            }
+        }
+        result.map_err(|e| e.map_unrelated(|d| d.add_layer(side, child, None)))?;
     }
     Ok(())
 }
