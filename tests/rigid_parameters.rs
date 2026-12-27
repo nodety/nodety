@@ -265,18 +265,23 @@ fn rigid_parameters_in_mapped_types() {
     assert_eq!(Program::new(&nodes("() -> ({a: N})", "({a: N}) -> ()"), &edges).errors(), []);
     assert_eq!(Program::new(&nodes("() -> ({a: N})", "({a: 3}) -> ()"), &edges).mismatches(), 1);
     assert_eq!(Program::new(&nodes("() -> ({a: 3})", "({a: N}) -> ()"), &edges).mismatches(), 1);
-    // A mapped type over a rigid parameter can't be computed: an error, but no wrong answer.
-    let nodes = [
-        ("<rigid C extends {a: Integer}>() -> ()", None),
-        ("() -> (C)", Some(0)),
-        ("<S>(S) -> ({[K in keyof S]: Integer})", Some(0)),
-        ("({a: 3}) -> ()", Some(0)),
-    ];
-    let errors = Program::new(&nodes, &edges).errors();
-    assert!(
-        errors.iter().all(|error| !matches!(error.kind, ValidationErrorKind::TypeMismatch(_))) && !errors.is_empty(),
-        "{errors:?}"
-    );
+    // Over a rigid parameter it has at least the fields of the bound.
+    let nodes = |output: &'static str| {
+        [
+            ("<rigid C extends {a: Integer}>() -> ()", None),
+            ("() -> (C)", Some(0)),
+            ("<S>(S) -> ({[K in keyof S]: Integer})", Some(0)),
+            ("<S>(S, S | Unit) -> (S)", Some(0)),
+            (output, Some(0)),
+        ]
+    };
+    let edges = [(1, 2, 0, 0), (2, 3, 0, 0), (2, 3, 0, 1), (3, 4, 0, 0)];
+    for fitting in ["({a: Integer}) -> ()", "({}) -> ()"] {
+        assert_eq!(Program::new(&nodes(fitting), &edges).errors(), [], "{fitting}");
+    }
+    for other in ["({a: 3}) -> ()", "({b: Integer}) -> ()", "(C) -> ()"] {
+        assert_eq!(Program::new(&nodes(other), &edges).errors().len(), 1, "{other}");
+    }
 }
 
 type Linear = (TypeExpr<DemoType, ScopedTypeRef<DemoType>>, (i64, i64, i64));
@@ -493,4 +498,20 @@ fn a_rigid_key_indexes_the_type_it_belongs_to() {
     // One that isn't inferred yet is no reason for a missing type to go unnoticed.
     let uninferred = rigid_scope("<C extends {}>");
     assert_eq!(supertype("keyof C", "keyof C", &uninferred), SupertypeResult::Unknown);
+}
+
+/// The keys of an unknown type go through generic nodes like any other type.
+#[test]
+fn the_keys_of_a_rigid_type_pass_through_a_body() {
+    let program = Program::new(
+        &[
+            ("<rigid C extends {}>() -> ()", None),
+            ("() -> (C, 'a')", Some(0)),
+            ("<T extends {}>(T) -> (keyof T)", Some(0)),
+            ("<T>(T, T) -> (T)", Some(0)),
+            ("((keyof C) | 'a') -> ()", Some(0)),
+        ],
+        &[(1, 2, 0, 0), (2, 3, 0, 0), (1, 3, 1, 1), (3, 4, 0, 0)],
+    );
+    assert_eq!(program.errors(), []);
 }
