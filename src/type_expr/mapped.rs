@@ -76,6 +76,13 @@ impl<T: Type, R: AsScopedRef<T>> Mapped<T, R> {
         ScopePointer::new(value_scope)
     }
 
+    /// The scope `value` is read in for a key that is never known.
+    pub(crate) fn rigid_value_scope(&self, scope: &ScopePointer<T>) -> ScopePointer<T> {
+        let mut value_scope = Scope::new_child(scope);
+        value_scope.define(self.key_param, TypeParameter { rigid: true, ..Default::default() });
+        ScopePointer::new(value_scope)
+    }
+
     /// `source` is the normalized source in `source_scope`. The result lives in `scope`, the scope of `self`.
     fn map_fields(
         &self,
