@@ -34,6 +34,7 @@ use nom::{
 };
 use nom::{multi::fold_many0, sequence::preceded};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 use std::str::FromStr;
 
 #[cfg(feature = "json-schema")]
@@ -154,7 +155,7 @@ fn parse_unbounded_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> I
     }
 
     if let Ok((rest, unions)) = many1(preceded(ws0(char('|')), parse_atomic_type_expr)).parse(input) {
-        return Ok((rest, unions.into_iter().fold(first, TypeExpr::union_with)));
+        return Ok((rest, TypeExpr::from_unions(iter::once(first).chain(unions))));
     }
 
     if let Ok((rest, intersections)) = many1(preceded(ws0(char('&')), parse_atomic_type_expr)).parse(input) {
@@ -177,7 +178,7 @@ fn parse_unbounded_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> I
 pub fn parse_type_expr_union<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
     let (input, first) = parse_atomic_type_expr(input)?;
     let (input, rest) = many1(preceded(ws0(char('|')), parse_atomic_type_expr)).parse(input)?;
-    Ok((input, rest.into_iter().fold(first, TypeExpr::union_with)))
+    Ok((input, TypeExpr::from_unions(iter::once(first).chain(rest))))
 }
 
 fn parse_atomic_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {

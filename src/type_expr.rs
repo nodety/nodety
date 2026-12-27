@@ -17,6 +17,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
     fmt::Debug,
+    iter,
 };
 
 mod type_ref;
@@ -254,15 +255,23 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
 
     /// Creates a union from a list of types.
     /// If the list of types is empty, returns [TypeExpr::Never].
+    ///
+    /// The union is balanced, `(A | B) | (C | D)`: whatever walks it recurses once per level, and one level per arm
+    /// would overflow the stack for a thousand arms.
     pub fn from_unions(unions: impl IntoIterator<Item = Self>) -> Self {
-        let mut iter = unions.into_iter();
-        let Some(mut current) = iter.next() else {
-            return TypeExpr::Never;
-        };
-        for exp in iter {
-            current = TypeExpr::Union(Box::new(current), Box::new(exp));
+        let mut arms: Vec<_> = unions.into_iter().collect();
+        while arms.len() > 1 {
+            let mut pairs = arms.into_iter();
+            arms = iter::from_fn(|| {
+                let first = pairs.next()?;
+                Some(match pairs.next() {
+                    Some(second) => first.union_with(second),
+                    None => first,
+                })
+            })
+            .collect();
         }
-        current
+        arms.pop().unwrap_or(TypeExpr::Never)
     }
 
     /// Creates an intersection type from at least one type.
