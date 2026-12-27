@@ -65,3 +65,19 @@ fn a_parameter_is_not_inferred_from_one_whose_bound_references_it() {
     nodety.validate(&scopes);
     assert!(!scopes[&NodeIndex::new(0)].is_inferred(&"S".into()));
 }
+
+/// `X = {a: V, b: U}` doesn't contain itself, but evaluating the mapped type it comes from reads the whole of `T`, also the
+/// field `a`, which holds `X`. That overflowed the stack.
+#[test]
+fn a_mapped_type_over_a_type_that_holds_its_result_is_not_inferred() {
+    let engine = graph(
+        vec![
+            sig_u("<T extends {}, V>(T, V) -> ({[K in keyof T]: K extends 'a' ? V : (T[K])})"),
+            sig_u("<X, U>(X, Array<U>) -> ({a: X, b: U})"),
+            sig_u("<T>(T) -> (Array<T>)"),
+        ],
+        vec![(1, 0, 0, 0), (0, 1, 0, 0), (0, 2, 0, 0), (2, 1, 0, 1)],
+    );
+    let scopes = engine.infer(&InferenceConfig::default());
+    assert!(!engine.validate(&scopes).is_empty());
+}
