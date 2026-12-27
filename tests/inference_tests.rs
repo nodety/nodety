@@ -679,3 +679,19 @@ fn a_closure_with_a_wider_input_infers_the_parameters_next_to_it() {
     let inferred_t = scopes[&NodeIndex::from(1)].lookup_inferred(&LocalParamID::from("T")).unwrap();
     assert_eq!(inferred_t.0, Type(String(None)));
 }
+
+/// The parameters of a signature in a bound belong to the bound, inference doesn't wait for them.
+#[test]
+fn test_parameter_bound_by_a_generic_signature_is_inferred() {
+    for (source, bound) in [
+        ("<P>(P) -> (P)", "<P>(P) -> (P)"),
+        ("(Any) -> (Integer)", "<P>(P) -> (Any)"),
+        ("{f: <P>(P) -> (P)}", "{f: <P>(P) -> (P)}"),
+    ] {
+        let source_node = sig_u(&format!("() -> ({source})"));
+        let graph = graph(vec![source_node, sig_u(&format!("<T extends {bound}>(T) -> (T)"))], vec![(0, 1, 0, 0)]);
+        let scopes = graph.infer(&InferenceConfig::default());
+        let (inferred, scope) = scopes[&NodeIndex::from(1)].lookup_inferred(&"T".into()).expect(bound);
+        assert_eq!(inferred.normalize(&scope), expr(source));
+    }
+}
