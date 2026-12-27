@@ -292,8 +292,9 @@ fn make_expr_valid<T: Type>(expr: TypeExpr<T>) -> TypeExpr<T> {
     let scope = ScopePointer::new_root();
 
     loop {
-        // When parameters change get cleared, they can't be referenced anymore so we need to revalidate again.
-        let mut params_cleared = false;
+        // Cleared parameters can't be referenced anymore, and a changed reference can make parameters cyclic, so we need
+        // to revalidate again.
+        let mut changed = false;
         scoped.traverse_mut(
             &scope,
             &mut |expr, scope, _is_tl_union| {
@@ -301,7 +302,7 @@ fn make_expr_valid<T: Type>(expr: TypeExpr<T>) -> TypeExpr<T> {
                     && validate_type_parameters(&sig.parameters).is_err()
                 {
                     sig.parameters.clear();
-                    params_cleared = true;
+                    changed = true;
                 }
                 if let TypeExpr::Ref(ScopedTypeRef::Param(param)) = expr {
                     if scope.lookup(&param.param_id).is_some() {
@@ -311,6 +312,7 @@ fn make_expr_valid<T: Type>(expr: TypeExpr<T>) -> TypeExpr<T> {
                     let all: Vec<_> = scope.all_defined().map(|(id, _)| id).collect();
                     if let Some(&picked) = all.get(param.param_id.0 as usize % all.len().max(1)) {
                         param.param_id = picked;
+                        changed = true;
                     } else {
                         // There is no param that it could reference.
                         *expr = TypeExpr::Any;
@@ -319,7 +321,7 @@ fn make_expr_valid<T: Type>(expr: TypeExpr<T>) -> TypeExpr<T> {
             },
             false,
         );
-        if !params_cleared {
+        if !changed {
             break;
         }
     }
