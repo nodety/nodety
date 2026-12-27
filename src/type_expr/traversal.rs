@@ -632,7 +632,13 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         let mut arms = Vec::new();
         let mut covered_any = false;
         self.traverse_union(scope, &mut |arm, arm_scope| {
-            if covering.iter().any(|cover| cover.supertype_of(arm, covering_scope, arm_scope).is_supertype()) {
+            // As a child, an operation is the concrete type it computes to. Computed here once for all of `covering`.
+            let computed = match arm {
+                Self::Operation { .. } => arm.rigid_form(arm_scope).and_then(|form| form.try_into_concrete().ok()),
+                _ => None,
+            };
+            let child = computed.map_or(Cow::Borrowed(arm), |computed| Cow::Owned(computed.into_scoped()));
+            if covering.iter().any(|cover| cover.supertype_of(&*child, covering_scope, arm_scope).is_supertype()) {
                 covered_any = true;
             } else {
                 arms.push(TypeExpr::scope_portal(arm.clone(), ScopePointer::clone(arm_scope)));
