@@ -3,7 +3,7 @@ use crate::{
     r#type::Type,
     type_expr::{
         AsScopedRef, ErasedScopedTypeRef, NoRef, ParamRef, RigidTypeExpr, ScopedRefView, ScopedTypeExpr, ScopedTypeRef,
-        TypeExpr, traversal::Variance,
+        TypeExpr, mapped::Mapped, traversal::Variance,
     },
 };
 use std::{borrow::Cow, fmt::Debug};
@@ -479,7 +479,9 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             }
 
             (parent, child @ TypeExpr::KeyOf(child_expr)) => {
-                let (keyof, keyof_scope) = child_expr.keyof(&child_scope).ok_or(Unknown)?;
+                let Some((keyof, keyof_scope)) = child_expr.keyof(&child_scope) else {
+                    return computed_over_rigid_supertype_of::<T, D, R, R2>(parent, child, &parent_scope, &child_scope);
+                };
                 parent.supertype_of_impl::<D, ScopedTypeRef<T>>(&keyof, &parent_scope, &keyof_scope).map_err(|e| {
                     e.map_unrelated(|d| d.add_layer(parent, child, Some(NoSupertypeLayerReason::UnknownTypeParam)))
                 })
@@ -503,17 +505,21 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, &child, None)))
             }
 
-            (parent, TypeExpr::Conditional(conditional)) => parent.supertype_of_impl::<D, ScopedTypeRef<T>>(
-                &conditional.distribute(&child_scope).ok_or(Unknown)?,
-                &parent_scope,
-                &child_scope,
-            ),
+            (parent, TypeExpr::Conditional(conditional)) => match conditional.distribute(&child_scope) {
+                Some(branch) => parent.supertype_of_impl::<D, ScopedTypeRef<T>>(&branch, &parent_scope, &child_scope),
+                None => {
+                    computed_over_rigid_supertype_of::<T, D, R, R2>(parent, child.as_ref(), &parent_scope, &child_scope)
+                }
+            },
 
-            (parent, TypeExpr::Mapped(mapped)) => parent.supertype_of_impl::<D, ScopedTypeRef<T>>(
-                &mapped.evaluate(&child_scope).ok_or(Unknown)?,
-                &parent_scope,
-                &child_scope,
-            ),
+            (parent, TypeExpr::Mapped(mapped)) => match mapped.evaluate(&child_scope) {
+                Some(evaluated) => {
+                    parent.supertype_of_impl::<D, ScopedTypeRef<T>>(&evaluated, &parent_scope, &child_scope)
+                }
+                None => {
+                    computed_over_rigid_supertype_of::<T, D, R, R2>(parent, child.as_ref(), &parent_scope, &child_scope)
+                }
+            },
 
             (parent, TypeExpr::Index { expr, index }) => {
                 let Some((index_type, index_scope)) = expr.index(index, &child_scope, &child_scope) else {
@@ -910,7 +916,7 @@ fn child_param_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsScopedRef
     }
 }
 
-/// `child` is an intersection or index that can't be computed because of a parameter in it.
+/// `child` can't be computed because of a parameter in it.
 ///
 /// If that is a rigid one, it never can: `child` is a subtype of itself, of the sides of an intersection, and of what
 /// it computes to with the bounds of the rigid parameters.
@@ -924,6 +930,9 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
 
     if child.clone().into_scoped().contains_uninferred(child_scope) {
         return Err(Unknown);
+    }
+    if is_same_written_type(parent, child, parent_scope, child_scope) {
+        return Ok(());
     }
     // The parent goes first: an arm or what it computes to may be the same type as the child.
     match parent {
@@ -959,6 +968,12 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
                 .is_some_and(|(keys, keys_scope)| keys.supertype_of(&index, &keys_scope, child_scope).is_supertype());
             if is_field { expr.index(&index, child_scope, child_scope) } else { None }
         }
+        TypeExpr::Mapped(mapped) => {
+            let source = mapped.source.widen_rigid_parameters(child_scope);
+            Mapped { key_param: mapped.key_param, source, value: mapped.value.clone().into_scoped() }
+                .evaluate(child_scope)
+                .map(|widened| (widened, ScopePointer::clone(child_scope)))
+        }
         _ => None,
     };
     // Both intersections as lists, so that a nested one isn't compared again on every level.
@@ -976,6 +991,16 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
             .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, child, None)))?;
     }
     Ok(())
+}
+
+/// Whether both are the same expression in the same scope, once everything known in them is computed.
+fn is_same_written_type<T: Type, Ra: AsScopedRef<T>, Rb: AsScopedRef<T>>(
+    a: &TypeExpr<T, Ra>,
+    b: &TypeExpr<T, Rb>,
+    a_scope: &ScopePointer<T>,
+    b_scope: &ScopePointer<T>,
+) -> bool {
+    a_scope == b_scope && a.normalize(a_scope) == b.normalize(b_scope)
 }
 
 /// The types that `expr` is the intersection of, or `expr` alone if it is no intersection.
