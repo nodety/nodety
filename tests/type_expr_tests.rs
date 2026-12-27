@@ -1,6 +1,6 @@
 use crate::common::{expr, expr_u, sig};
 use nodety::{
-    NodeSignature, Type,
+    NoOperator, NodeSignature, Type,
     demo_type::{DemoType, SIUnit},
     scope::{LocalParamID, Scope, ScopePointer, type_parameter::TypeParameter},
     type_expr::{NoRef, ParamRef, ScopedTypeExpr, ScopedTypeRef, TypeExpr, subtyping::SupertypeResult},
@@ -833,4 +833,29 @@ fn a_union_of_many_arms_does_not_overflow_the_stack() {
 
     let distributed = expr(&format!("<T extends {notation}>() -> ()"));
     assert_eq!(distributed.normalize(&scope), distributed);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Number(usize);
+
+impl Type for Number {
+    type Operator = NoOperator;
+}
+
+#[test]
+fn a_deduped_union_keeps_the_first_of_equal_arms() {
+    let deduped = |numbers: &[usize]| {
+        TypeExpr::<Number>::from_unions_deduped(numbers.iter().map(|number| TypeExpr::Type(Number(*number))))
+    };
+    let union = |numbers: &[usize]| {
+        TypeExpr::<Number>::from_unions(numbers.iter().map(|number| TypeExpr::Type(Number(*number))))
+    };
+    assert_eq!(deduped(&[3, 1, 3, 2, 1, 4, 5]), union(&[3, 1, 2, 4, 5]));
+    assert_eq!(deduped(&[1, 1]), TypeExpr::Type(Number(1)));
+    assert_eq!(deduped(&[]), TypeExpr::Never);
+
+    let scope = ScopePointer::new_root();
+    let many: Vec<usize> = (0..1000).chain(0..1000).collect();
+    assert_eq!(deduped(&many), union(&many[..1000]));
+    assert_eq!(deduped(&many).normalize(&scope), union(&many[..1000]).normalize(&scope));
 }

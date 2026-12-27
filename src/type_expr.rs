@@ -17,6 +17,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
     fmt::Debug,
+    hash::Hash,
 };
 
 mod type_ref;
@@ -283,6 +284,18 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
             current = TypeExpr::Intersection(Box::new(current), Box::new(exp));
         }
         current
+    }
+}
+
+impl<T: Type + Eq + Hash, R: TypeRef + Eq + Hash> TypeExpr<T, R> {
+    /// Like [from_unions](Self::from_unions), but keeps only the first of equal types.
+    ///
+    /// Equal is meant structurally: a type that is itself a union counts as one, not as its arms.
+    pub fn from_unions_deduped(unions: impl IntoIterator<Item = Self>) -> Self {
+        let arms: Vec<Self> = unions.into_iter().collect();
+        let mut seen = HashSet::new();
+        let is_first: Vec<bool> = arms.iter().map(|arm| seen.insert(arm)).collect();
+        Self::from_unions(arms.into_iter().zip(is_first).filter_map(|(arm, is_first)| is_first.then_some(arm)))
     }
 }
 
