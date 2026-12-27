@@ -33,6 +33,16 @@ pub fn test_mother_of_signatures() {
     assert!(mother_of_signatures.clone().supertype_of(mother_of_signatures).is_supertype());
 }
 
+/// The parameters of a generic child are inferred from the parent it flows into, also where the child's inputs are
+/// wider than the parent's.
+#[test]
+fn a_generic_closure_with_a_wider_input_is_a_subtype() {
+    let parent = expr("({index: 1, row: Array<{time: Integer | Unit}>}) -> (Integer)");
+    let child = expr("<C extends {time: Comparable | Unit}>({index: Integer, row: Array<C>}) -> (Integer)");
+    let scope = ScopePointer::new_root();
+    assert!(parent.supertype_of(&child, &scope, &scope).is_supertype());
+}
+
 #[test]
 pub fn test_conditional_type() {
     let non_unit = expr("(String | Unit) extends Unit ? Never : String");
@@ -837,12 +847,28 @@ fn test_parameters_in_the_source_of_a_mapped_type_are_found() {
     assert!(!expr("<T>(T) -> ({[K in keyof T]: T})").references_external_type_param());
 }
 
-/// The parameters of a generic child are inferred from the parent it flows into, also where the child's inputs are
-/// wider than the parent's.
+/// Intersections and mapped types put their fields behind scope portals, and a field can be computed.
 #[test]
-fn a_generic_closure_with_a_wider_input_is_a_subtype() {
-    let parent = expr("({index: 1, row: Array<{time: Integer | Unit}>}) -> (Integer)");
-    let child = expr("<C extends {time: Comparable | Unit}>({index: Integer, row: Array<C>}) -> (Integer)");
-    let scope = ScopePointer::new_root();
-    assert!(parent.supertype_of(&child, &scope, &scope).is_supertype());
+fn test_computed_optional_record_fields() {
+    let computed_parents = [
+        "{a: Integer | Unit} & {b: Integer}",
+        "{[K in keyof {a: Integer, b: Integer}]: K extends 'a' ? (Integer | Unit) : Integer}",
+        "{a: {x: Integer | Unit}['x'], b: Integer}",
+    ];
+    for parent in computed_parents {
+        let parent = expr(parent);
+        assert_eq!(parent.supertype_of_naive(&expr("{b: 1}")), SupertypeResult::Supertype, "{parent:?}");
+        assert!(!parent.supertype_of_naive(&expr("{a: 1}")).is_supertype(), "{parent:?}");
+    }
+}
+
+#[test]
+fn test_optional_arm_next_to_any_and_an_uninferred_parameter() {
+    let parent = expr("{a: Any | Unit}");
+    assert_eq!(parent.supertype_of_naive(&expr("{}")), SupertypeResult::Supertype);
+
+    let field_scope = ScopePointer::new("<T>".parse().unwrap());
+    let field = TypeExpr::scope_portal(expr("T | Unit"), field_scope);
+    let parent = TypeExpr::Constructor { inner: DemoType::Record, parameters: [("a".into(), field)].into() };
+    assert_eq!(parent.supertype_of_naive(&expr("{}")), SupertypeResult::Supertype);
 }

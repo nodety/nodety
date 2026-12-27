@@ -680,6 +680,18 @@ fn a_closure_with_a_wider_input_infers_the_parameters_next_to_it() {
     assert_eq!(inferred_t.0, Type(String(None)));
 }
 
+/// The second node feeds its own first input: `A` has the candidates `A | B`, from that edge, and what the closure takes.
+/// The first one references `A`, so it can't be picked and nothing waits for the `B` in it.
+#[test]
+fn a_candidate_that_references_its_own_parameter_is_not_waited_for() {
+    let nodety = graph(
+        vec![sig_u("() -> ((Integer) -> (String))"), sig_u("<A, B>(A, (B) -> (A | B)) -> (B, A | B)")],
+        vec![(1, 1, 1, 0), (0, 1, 0, 1)],
+    );
+    let scopes = nodety.infer(&InferenceConfig::default());
+    assert_eq!(expr("A").normalize(&scopes[&NodeIndex::new(1)]), expr("String"));
+}
+
 /// The parameters of a generic closure are inferred from the input it flows into, whose inputs are narrower than the
 /// closure's: here `C` of a comparison taking any `index`, flowing into an input called with the index `1`.
 #[test]

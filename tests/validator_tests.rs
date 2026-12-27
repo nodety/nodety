@@ -290,6 +290,23 @@ fn test_inference_and_validation_cyclic_graph() {
     assert_eq!(expr("Integer"), inferred_t_b, "T in cycle node B should infer to Integer");
 }
 
+/// The type of a cycle that no node before it feeds comes from a node within it, and flows on to the nodes after it.
+///              <A>                <B>            <C>
+///  +--------- |A = Integer  A| - |B    B| ----- |C   |
+///  +------------------------------------+
+#[test]
+fn test_inference_of_a_cycle_without_a_source_before_it() {
+    let engine = graph(
+        vec![sig_u("<A>(A, A = Integer) -> (A)"), sig_u("<B>(B) -> (B)"), sig_u("<C>(C) -> ()")],
+        vec![(0, 1, 0, 0), (1, 0, 0, 0), (1, 2, 0, 0)],
+    );
+    let scopes = engine.infer(&InferenceConfig::default());
+    assert_eq!(engine.validate(&scopes), []);
+    for (node_idx, param) in ["A", "B", "C"].into_iter().enumerate() {
+        assert_eq!(expr(param).normalize(&scopes[&NodeIndex::new(node_idx)]), expr("Integer"), "{param}");
+    }
+}
+
 #[test]
 fn default_key_can_use_a_generic_records_guaranteed_field() {
     use nodety::Node;

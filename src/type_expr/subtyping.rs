@@ -657,6 +657,9 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             is_optional |= match traversal_expr.normalize(traversal_scope) {
                 TypeExpr::Type(t) => t.optional_in_constructor(),
                 TypeExpr::Any => T::any_optional_in_constructor(),
+                // A computed type or a scope portal can turn out to be a union.
+                union @ TypeExpr::Union(..) => union.is_optional_in_constructor(traversal_scope),
+                TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr, scope }) => expr.is_optional_in_constructor(&scope),
                 _ => false,
             };
         });
