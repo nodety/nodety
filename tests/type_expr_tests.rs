@@ -820,3 +820,29 @@ fn keyof_uses_exact_keys_once_parameter_is_inferred() {
     assert!(keys.supertype_of(&expr("'extra'"), &scope, &scope).is_supertype());
     assert!(matches!(keys.supertype_of(&expr("'missing'"), &scope, &scope), SupertypeResult::Unrelated(_)));
 }
+
+/// Intersections and mapped types put their fields behind scope portals, and a field can be computed.
+#[test]
+fn test_computed_optional_record_fields() {
+    let computed_parents = [
+        "{a: Integer | Unit} & {b: Integer}",
+        "{[K in keyof {a: Integer, b: Integer}]: K extends 'a' ? (Integer | Unit) : Integer}",
+        "{a: {x: Integer | Unit}['x'], b: Integer}",
+    ];
+    for parent in computed_parents {
+        let parent = expr(parent);
+        assert_eq!(parent.supertype_of_naive(&expr("{b: 1}")), SupertypeResult::Supertype, "{parent:?}");
+        assert!(!parent.supertype_of_naive(&expr("{a: 1}")).is_supertype(), "{parent:?}");
+    }
+}
+
+#[test]
+fn test_optional_arm_next_to_any_and_an_uninferred_parameter() {
+    let parent = expr("{a: Any | Unit}");
+    assert_eq!(parent.supertype_of_naive(&expr("{}")), SupertypeResult::Supertype);
+
+    let field_scope = ScopePointer::new("<T>".parse().unwrap());
+    let field = TypeExpr::scope_portal(expr("T | Unit"), field_scope);
+    let parent = TypeExpr::Constructor { inner: DemoType::Record, parameters: [("a".into(), field)].into() };
+    assert_eq!(parent.supertype_of_naive(&expr("{}")), SupertypeResult::Supertype);
+}
