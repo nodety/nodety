@@ -3,7 +3,7 @@ use crate::{
     r#type::Type,
     type_expr::{
         AsScopedRef, ErasedScopedTypeRef, NoRef, ParamRef, RigidTypeExpr, ScopedRefView, ScopedTypeExpr, ScopedTypeRef,
-        TypeExpr, mapped::Mapped,
+        TypeExpr,
     },
 };
 use std::fmt::Debug;
@@ -416,6 +416,9 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 {
                     return Ok(());
                 }
+                if parent_expr.surely_has_fields(child, &parent_scope, &child_scope) {
+                    return Ok(());
+                }
                 // A structural bound guarantees these keys, but an eventual subtype may
                 // have more. Use them only to prove membership, never to reject it or
                 // normalize keyof to an exact type during inference.
@@ -709,6 +712,35 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 }
 
 impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
+    /// Whether `self` has the fields `keys`, whatever its rigid parameters are. `false` also if that isn't known.
+    fn surely_has_fields<R2: AsScopedRef<T>>(
+        &self,
+        keys: &TypeExpr<T, R2>,
+        scope: &ScopePointer<T>,
+        keys_scope: &ScopePointer<T>,
+    ) -> bool {
+        match self {
+            TypeExpr::Constructor { .. } => self.keyof(scope).is_some_and(|(own_keys, own_scope)| {
+                own_keys.supertype_of(keys, &own_scope, keys_scope).is_supertype()
+            }),
+            TypeExpr::Union(a, b) => {
+                a.surely_has_fields(keys, scope, keys_scope) && b.surely_has_fields(keys, scope, keys_scope)
+            }
+            TypeExpr::Intersection(a, b) => {
+                a.surely_has_fields(keys, scope, keys_scope) || b.surely_has_fields(keys, scope, keys_scope)
+            }
+            TypeExpr::Mapped(mapped) => mapped.source.surely_has_fields(keys, scope, keys_scope),
+            TypeExpr::Ref(r) => match r.view() {
+                ScopedRefView::ScopedExpr { expr, scope } => expr.surely_has_fields(keys, scope, keys_scope),
+                ScopedRefView::Param(param) => scope.lookup(&param.param_id).is_some_and(|(var, param_scope)| {
+                    let (boundary, boundary_scope) = var.get_boundary(param_scope);
+                    !var.is_uninferred() && boundary.surely_has_fields(keys, &boundary_scope, keys_scope)
+                }),
+            },
+            _ => false,
+        }
+    }
+
     fn keyof_structural_bound(&self, scope: &ScopePointer<T>) -> Option<(ScopedTypeExpr<T>, ScopePointer<T>)> {
         let TypeExpr::Ref(reference) = self else { return None };
         match reference.view() {
@@ -896,19 +928,16 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
             {
                 return Ok(());
             }
-            let [expr, index] = [expr, index].map(|part| part.widen_rigid_parameters(child_scope));
+            let index = index.widen_rigid_parameters(child_scope);
             // The bound says nothing about other fields.
-            let is_field = expr
-                .keyof(child_scope)
-                .is_some_and(|(keys, keys_scope)| keys.supertype_of(&index, &keys_scope, child_scope).is_supertype());
+            let is_field = expr.surely_has_fields(&index, child_scope, child_scope);
+            let expr = expr.widen_rigid_parameters(child_scope);
             if is_field { expr.index(&index, child_scope, child_scope) } else { None }
         }
-        TypeExpr::Mapped(mapped) => {
-            let source = mapped.source.widen_rigid_parameters(child_scope);
-            Mapped { key_param: mapped.key_param, source, value: mapped.value.clone().into_scoped() }
-                .evaluate(child_scope)
-                .map(|widened| (widened, ScopePointer::clone(child_scope)))
-        }
+        TypeExpr::Mapped(mapped) => mapped
+            .widen_rigid_source(child_scope)
+            .evaluate(child_scope)
+            .map(|widened| (widened, ScopePointer::clone(child_scope))),
         _ => None,
     };
     // Both intersections as lists, so that a nested one isn't compared again on every level.

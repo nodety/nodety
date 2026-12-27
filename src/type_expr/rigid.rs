@@ -5,7 +5,7 @@ use crate::{
     r#type::Type,
     type_expr::{
         AsScopedRef, ConcreteTypeExpr, NoRef, ParamRef, ScopedRefView, ScopedTypeExpr, ScopedTypeRef, TypeExpr,
-        TypeRef, type_ref::private,
+        TypeRef, mapped::Mapped, type_ref::private,
     },
 };
 use std::{
@@ -208,7 +208,19 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 inner: inner.clone(),
                 parameters: parameters.iter().map(|(k, v)| (k.clone(), v.widen_rigid_parameters(scope))).collect(),
             },
+            Self::Mapped(mapped) => mapped.widen_rigid_source(scope).into(),
             _ => self.clone().into_scoped(),
+        }
+    }
+}
+
+impl<T: Type, R: AsScopedRef<T>> Mapped<T, R> {
+    /// `self` over the bounds of the rigid parameters in `source`. It has fewer fields, so it is wider.
+    pub(crate) fn widen_rigid_source(&self, scope: &ScopePointer<T>) -> Mapped<T, ScopedTypeRef<T>> {
+        Mapped {
+            key_param: self.key_param,
+            source: self.source.widen_rigid_parameters(scope),
+            value: self.value.clone().into_scoped(),
         }
     }
 }
