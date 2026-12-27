@@ -138,8 +138,8 @@ impl<T: Type, R: AsScopedRef<T>> Conditional<T, R> {
             } else {
                 distributions.push(ConditionalDistribution {
                     new_t_test: Cow::Owned(union_expr_scoped),
-                    new_t_test_scope: ScopePointer::clone(scope),
-                    new_then_else_scope: ScopePointer::clone(union_expr_scope),
+                    new_t_test_scope: ScopePointer::clone(union_expr_scope),
+                    new_then_else_scope: ScopePointer::clone(scope),
                 });
             };
         });
