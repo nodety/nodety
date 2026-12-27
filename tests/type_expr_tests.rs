@@ -820,3 +820,11 @@ fn keyof_uses_exact_keys_once_parameter_is_inferred() {
     assert!(keys.supertype_of(&expr("'extra'"), &scope, &scope).is_supertype());
     assert!(matches!(keys.supertype_of(&expr("'missing'"), &scope, &scope), SupertypeResult::Unrelated(_)));
 }
+
+/// The types in supertype diagnostics have erased references. A parameter in them is still one.
+#[test]
+fn test_parameter_with_erased_scope_is_a_parameter() {
+    let erased = expr("Array<T>").into_erased_scope_refs();
+    assert_eq!(erased.try_into_unscoped(), Ok(expr_u("Array<T>")));
+    assert_eq!(expr("T").into_erased_scope_refs().as_param(), Some(&ParamRef::inferring("T")));
+}
