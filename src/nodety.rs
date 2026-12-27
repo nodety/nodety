@@ -159,15 +159,7 @@ impl<T: Type> Nodety<T> {
     /// ```
     pub fn add_node(&mut self, node: impl IntoNode<T>) -> Result<NodeIndex, NodetyError> {
         let node: Node<T, ParamRef> = node.into_node();
-        let node_scope = if let Some(parent) = node.parent {
-            if !self.program.contains_node(parent) {
-                return Err(NodetyError::ParentNotFound);
-            }
-            self.build_node_scope(parent)
-        } else {
-            ScopePointer::new_root()
-        };
-        node.signature.clone().into_scoped().validate(&node_scope).map_err(NodetyError::TypeExprValidationError)?;
+        self.validate_node(&node)?;
 
         let parent = node.parent;
         let node_idx = self.program.add_node(node);
@@ -193,21 +185,11 @@ impl<T: Type> Nodety<T> {
             return Err(NodetyError::NodeNotFound);
         }
 
-        let node_scope = if let Some(parent) = self.program[node_id].parent {
-            self.build_node_scope(parent)
-        } else {
-            ScopePointer::new_root()
-        };
-
-        node.signature.clone().into_scoped().validate(&node_scope).map_err(NodetyError::TypeExprValidationError)?;
-
-        if let Some(new_parent) = node.parent {
-            if !self.program.contains_node(new_parent) {
-                return Err(NodetyError::ParentNotFound);
-            }
-            if self.would_create_cycle(node_id, new_parent) {
-                return Err(NodetyError::CycleDetected);
-            }
+        self.validate_node(&node)?;
+        if let Some(new_parent) = node.parent
+            && self.would_create_cycle(node_id, new_parent)
+        {
+            return Err(NodetyError::CycleDetected);
         }
 
         if let Some(old_parent) = self.program[node_id].parent {
@@ -258,6 +240,16 @@ impl<T: Type> Nodety<T> {
     /// Returns the underlying graph.
     pub fn program(&self) -> &StableDiGraph<Node<T, ParamRef>, Edge> {
         &self.program
+    }
+
+    /// Checks that the parent of `node` exists and that its signature is valid in the scope of that parent.
+    fn validate_node(&self, node: &Node<T, ParamRef>) -> Result<(), NodetyError> {
+        let parent_scope = match node.parent {
+            Some(parent) if !self.program.contains_node(parent) => return Err(NodetyError::ParentNotFound),
+            Some(parent) => self.build_node_scope(parent),
+            None => ScopePointer::new_root(),
+        };
+        node.signature.clone().into_scoped().validate(&parent_scope).map_err(NodetyError::TypeExprValidationError)
     }
 
     /// Removes `child_id` from its parent's children list.

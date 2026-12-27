@@ -28,7 +28,7 @@ use nom::{
     character::complete::{alpha1, alphanumeric1, char, digit1, multispace0, multispace1, space0, space1},
     combinator::{map, not, opt, recognize, value},
     error::ParseError as NomParseError,
-    multi::{many0, separated_list0, separated_list1},
+    multi::{many0, many1, separated_list0, separated_list1},
     number::complete::double,
     sequence::{delimited, pair, separated_pair},
 };
@@ -137,116 +137,89 @@ pub fn parse_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult
     }
 }
 
+/// Parses the first operand only once and then looks at what follows it: trying each kind of expression from the start
+/// would parse the operand once per kind, on every level of nesting.
 fn parse_unbounded_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
-    alt((
-        parse_type_expr_conditional,
-        parse_type_expr_union,
-        parse_type_expr_intersection,
-        parse_type_expr_index,
-        parse_type_expr_operation,
-        parse_atomic_type_expr,
-    ))
-    .parse(input)
+    let (input, first) = parse_atomic_type_expr::<T, R>(input)?;
+
+    let conditional = (
+        preceded(ws1(tag("extends")), parse_atomic_type_expr),
+        preceded(ws0(char('?')), parse_atomic_type_expr),
+        preceded(ws0(char(':')), parse_atomic_type_expr),
+    )
+        .parse(input);
+    if let Ok((input, (t_test_bound, t_then, t_else))) = conditional {
+        let conditional = Conditional { t_test: first, t_test_bound, t_then, t_else, infer: BTreeSet::new() };
+        return Ok((input, conditional.into()));
+    }
+
+    if let Ok((rest, unions)) = many1(preceded(ws0(char('|')), parse_atomic_type_expr)).parse(input) {
+        return Ok((rest, unions.into_iter().fold(first, TypeExpr::union_with)));
+    }
+
+    if let Ok((rest, intersections)) = many1(preceded(ws0(char('&')), parse_atomic_type_expr)).parse(input) {
+        return Ok((rest, intersections.into_iter().fold(first, TypeExpr::intersection_with)));
+    }
+
+    // Index accesses chain, so `a["x"]["y"]` nests left to right.
+    if let Ok((rest, indices)) = many1(delimited(char('['), parse_type_expr, char(']'))).parse(input) {
+        let index = |expr, index| TypeExpr::Index { expr: Box::new(expr), index: Box::new(index) };
+        return Ok((rest, indices.into_iter().fold(first, index)));
+    }
+
+    if let Ok((rest, (operator, b))) = (ws0(T::parse_operator), parse_atomic_type_expr).parse(input) {
+        return Ok((rest, TypeExpr::Operation { a: Box::new(first), operator, b: Box::new(b) }));
+    }
+
+    Ok((input, first))
 }
 
 pub fn parse_type_expr_union<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
     let (input, first) = parse_atomic_type_expr(input)?;
-    let (input, rest) = many0((ws0(char('|')), parse_atomic_type_expr)).parse(input)?;
-
-    if rest.is_empty() {
-        return Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag)));
-    }
-
-    let result = rest.into_iter().fold(first, |acc, (_, expr)| TypeExpr::Union(Box::new(acc), Box::new(expr)));
-
-    Ok((input, result))
-}
-
-/// Index accesses chain, so `a["x"]["y"]` nests left to right.
-fn parse_type_expr_index<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
-    let (input, first) = parse_atomic_type_expr(input)?;
-    let (input, indices) = many0(delimited(char('['), parse_type_expr, char(']'))).parse(input)?;
-
-    if indices.is_empty() {
-        return Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag)));
-    }
-
-    let result =
-        indices.into_iter().fold(first, |expr, index| TypeExpr::Index { expr: Box::new(expr), index: Box::new(index) });
-
-    Ok((input, result))
-}
-
-fn parse_type_expr_in_brackets<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
-    (ws0(char('(')), parse_type_expr, multispace0, char(')')).map(|(_, expr, _, _)| expr).parse(input)
-}
-
-fn parse_type_expr_intersection<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
-    let (input, first) = parse_atomic_type_expr(input)?;
-    let (input, rest) = many0((ws0(char('&')), parse_atomic_type_expr)).parse(input)?;
-
-    if rest.is_empty() {
-        return Err(nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Tag)));
-    }
-
-    let result = rest.into_iter().fold(first, |acc, (_, expr)| TypeExpr::Intersection(Box::new(acc), Box::new(expr)));
-
-    Ok((input, result))
-}
-
-fn parse_type_expr_operation<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
-    (parse_atomic_type_expr, ws0(T::parse_operator), parse_atomic_type_expr)
-        .map(|(a, operator, b)| TypeExpr::Operation { a: Box::new(a), operator, b: Box::new(b) })
-        .parse(input)
-}
-
-fn parse_type_expr_conditional<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
-    (
-        parse_atomic_type_expr,
-        ws1(tag("extends")),
-        parse_atomic_type_expr,
-        ws0(char('?')),
-        parse_atomic_type_expr,
-        ws0(char(':')),
-        parse_atomic_type_expr,
-    )
-        .map(|(t_test, _extends, t_test_bound, _, t_then, _, t_else)| {
-            TypeExpr::Conditional(Box::new(Conditional {
-                t_test,
-                t_test_bound,
-                t_then,
-                t_else,
-                infer: BTreeSet::new(),
-            }))
-        })
-        .parse(input)
+    let (input, rest) = many1(preceded(ws0(char('|')), parse_atomic_type_expr)).parse(input)?;
+    Ok((input, rest.into_iter().fold(first, TypeExpr::union_with)))
 }
 
 fn parse_atomic_type_expr<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
-    alt((
-        parse_node_signature.map(|sig| TypeExpr::NodeSignature(Box::new(sig))),
-        parse_mapped,
-        T::parse,
-        value(TypeExpr::Any, tag("Any")),
-        value(TypeExpr::Never, tag("Never")),
-        parse_keyof,
-        parse_type_parameter.map(|(id, infer)| TypeExpr::param_with_infer(id, infer)),
-        parse_type_expr_in_brackets,
-    ))
-    .parse(input)
+    if !input.trim_start().starts_with('(') {
+        return alt((
+            parse_node_signature.map(TypeExpr::from),
+            parse_mapped,
+            T::parse,
+            value(TypeExpr::Any, tag("Any")),
+            value(TypeExpr::Never, tag("Never")),
+            parse_keyof,
+            parse_type_parameter.map(|(id, infer)| TypeExpr::param_with_infer(id, infer)),
+        ))
+        .parse(input);
+    }
+
+    // The inputs of a signature or an expression in brackets. Parsed only once for both, so that nested ones stay
+    // linear.
+    let ports = parse_port_list::<T, R>(input);
+    if let Ok((after_ports, _)) = &ports
+        && let Ok((rest, tail)) = parse_signature_tail(after_ports)
+    {
+        let (_, ports) = ports?;
+        let (inputs, default_input_types) = ports.into_port_types();
+        return Ok((rest, NodeSignature { inputs, default_input_types, ..tail }.into()));
+    }
+    if let Ok(custom) = T::parse(input) {
+        return Ok(custom);
+    }
+    let (rest, ports) = ports?;
+    match ports.into_brackets() {
+        Some(expr) => Ok((rest, expr)),
+        None => Err(nom::Err::Error(nom::error::Error::new(rest, nom::error::ErrorKind::Tag))),
+    }
 }
 
-/// # Parses
-/// (type expr, default types)
-#[allow(clippy::type_complexity)]
-fn parse_sig_input_output<T: ParsableType, R: ParamTypeRef>(
-    input: &str,
-) -> IResult<&str, (TypeExpr<T, R>, BTreeMap<usize, TypeExpr<T, R>>)> {
+fn parse_sig_input_output<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, PortTypesWithDefaults<T, R>> {
     alt((
         value((TypeExpr::Any, BTreeMap::new()), tag("Any")),
         value((TypeExpr::Never, BTreeMap::new()), tag("Never")),
         parse_type_parameter.map(|(id, infer)| (TypeExpr::param_with_infer(id, infer), BTreeMap::new())),
-        parse_port_types,
+        parse_port_list.map(PortList::into_port_types),
     ))
     .parse(input)
 }
@@ -307,64 +280,89 @@ pub fn parse_type_parameter_declarations<T: ParsableType, R: ParamTypeRef>(
         .parse(input)
 }
 
-/// # Parses
-/// (port types, default types)
-#[allow(clippy::type_complexity)]
-fn parse_port_types<T: ParsableType, R: ParamTypeRef>(
-    input: &str,
-) -> IResult<&str, (TypeExpr<T, R>, BTreeMap<usize, TypeExpr<T, R>>)> {
-    alt((
-        (char('('), space0, char(')'))
-            .map(|_| (TypeExpr::PortTypes(Box::new(PortTypes::<T, R> { ports: vec![], varg: None })), BTreeMap::new())),
-        (
-            ws0(char('(')),
-            separated_list1(
-                ws0(char(',')),
-                (opt((parse_identifier, ws0(char(':')))), parse_type_expr, opt((ws0(char('=')), parse_type_expr))),
-            ),
-            opt((ws0(char(',')), ws0(tag("...")), parse_type_expr)),
-            preceded(multispace0, char(')')),
-        )
-            .map(|(_, args, varg, _)| {
-                let mut ports = Vec::new();
-                let mut default_types: BTreeMap<usize, TypeExpr<T, R>> = BTreeMap::new();
-                for (i, (_ident, port_type, default_type)) in args.into_iter().enumerate() {
-                    ports.push(port_type);
-                    if let Some((_, default_type)) = default_type {
-                        default_types.insert(i, default_type);
-                    }
-                }
-                (TypeExpr::PortTypes(Box::new(PortTypes { ports, varg: varg.map(|v| v.2) })), default_types)
-            }),
-        (char('('), ws0(tag("...")), parse_type_expr, space0, char(')')).map(|(_, _, varg, _, _)| {
-            (TypeExpr::PortTypes(Box::new(PortTypes::<T, R> { ports: vec![], varg: Some(varg) })), BTreeMap::new())
-        }),
-    ))
-    .parse(input)
+/// Port types and the default types of the ports.
+type PortTypesWithDefaults<T, R> = (TypeExpr<T, R>, BTreeMap<usize, TypeExpr<T, R>>);
+
+struct Port<'a, T: Type, R: ParamTypeRef> {
+    label: Option<&'a str>,
+    port_type: TypeExpr<T, R>,
+    default: Option<TypeExpr<T, R>>,
 }
 
-fn parse_node_signature<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, NodeSignature<T, R>> {
+/// `(A, b: B = C, ...D)`
+struct PortList<'a, T: Type, R: ParamTypeRef> {
+    ports: Vec<Port<'a, T, R>>,
+    varg: Option<TypeExpr<T, R>>,
+}
+
+impl<T: Type, R: ParamTypeRef> PortList<'_, T, R> {
+    fn into_port_types(self) -> PortTypesWithDefaults<T, R> {
+        let mut ports = Vec::new();
+        let mut default_types = BTreeMap::new();
+        for (i, port) in self.ports.into_iter().enumerate() {
+            ports.push(port.port_type);
+            if let Some(default) = port.default {
+                default_types.insert(i, default);
+            }
+        }
+        (PortTypes { ports, varg: self.varg }.into(), default_types)
+    }
+
+    /// The expression if this reads as one in brackets, `(A)`.
+    fn into_brackets(self) -> Option<TypeExpr<T, R>> {
+        match (<[_; 1]>::try_from(self.ports).ok()?, self.varg) {
+            ([Port { label: None, port_type, default: None }], None) => Some(port_type),
+            _ => None,
+        }
+    }
+}
+
+fn parse_port_list<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, PortList<'_, T, R>> {
+    let port = (
+        opt((parse_identifier, ws0(char(':'))).map(|(label, _)| label)),
+        parse_type_expr,
+        opt(preceded(ws0(char('=')), parse_type_expr)),
+    )
+        .map(|(label, port_type, default)| Port { label, port_type, default });
+    let variadic = || preceded(ws0(tag("...")), parse_type_expr);
+    let end = || preceded(multispace0, char(')'));
+
+    let (input, _) = ws0(char('(')).parse(input)?;
+    if let Ok((input, _)) = end().parse(input) {
+        return Ok((input, PortList { ports: vec![], varg: None }));
+    }
+    if input.starts_with("...") {
+        return (variadic(), end()).map(|(varg, _)| PortList { ports: vec![], varg: Some(varg) }).parse(input);
+    }
+    (separated_list1(ws0(char(',')), port), opt(preceded(ws0(char(',')), variadic())), end())
+        .map(|(ports, varg, _)| PortList { ports, varg })
+        .parse(input)
+}
+
+/// What follows the inputs of a signature, as a signature without inputs and type parameters.
+fn parse_signature_tail<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, NodeSignature<T, R>> {
     (
-        opt(parse_type_parameter_declarations),
-        space0,
-        parse_sig_input_output,
-        ws0(tag("->")),
-        parse_sig_input_output,
+        preceded(ws0(tag("->")), parse_sig_input_output),
         opt(preceded(keyword("effects"), parse_effects)),
         opt(preceded(keyword("handles"), parse_effects)),
     )
-        .map(
-            |(params, _, (inputs, default_input_types), _, (outputs, _discarded_default_outputs), effects, handles)| {
-                NodeSignature {
-                    parameters: params.unwrap_or_default(),
-                    inputs,
-                    outputs,
-                    default_input_types,
-                    effects: effects.unwrap_or(TypeExpr::Never),
-                    handles: handles.unwrap_or(TypeExpr::Never),
-                }
-            },
-        )
+        .map(|((outputs, _discarded_default_outputs), effects, handles)| NodeSignature {
+            outputs,
+            effects: effects.unwrap_or(TypeExpr::Never),
+            handles: handles.unwrap_or(TypeExpr::Never),
+            ..Default::default()
+        })
+        .parse(input)
+}
+
+fn parse_node_signature<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, NodeSignature<T, R>> {
+    (opt(parse_type_parameter_declarations), preceded(space0, parse_sig_input_output), parse_signature_tail)
+        .map(|(parameters, (inputs, default_input_types), tail)| NodeSignature {
+            parameters: parameters.unwrap_or_default(),
+            inputs,
+            default_input_types,
+            ..tail
+        })
         .parse(input)
 }
 
