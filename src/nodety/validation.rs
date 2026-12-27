@@ -426,14 +426,18 @@ fn bound_exceeded<T: Type>(
             continue;
         }
         let bound = bound.normalize(param_scope);
-        for candidate in candidates {
-            if candidate.variance != Variance::Covariant || candidate.t.contains_uninferred(&candidate.scope) {
-                continue;
+        for candidate in candidates.iter().filter(|candidate| candidate.variance == Variance::Covariant) {
+            // An arm outside of the bound exceeds it, whatever the arms become that are not inferred yet.
+            let mut inferred = vec![&candidate.t];
+            if candidate.t.contains_uninferred(&candidate.scope) {
+                inferred.clear();
+                candidate.t.traverse_union_non_context_sensitive(&mut |arm| inferred.push(arm));
+                inferred.retain(|arm| !arm.contains_uninferred(&candidate.scope));
             }
-            if let SupertypeResult::Unrelated(d) =
-                bound.supertype_of_detailed(&candidate.t, param_scope, &candidate.scope)
-            {
-                return Some(d);
+            for t in inferred {
+                if let SupertypeResult::Unrelated(d) = bound.supertype_of_detailed(t, param_scope, &candidate.scope) {
+                    return Some(d);
+                }
             }
         }
     }

@@ -279,6 +279,11 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         parent_scope: &ScopePointer<T>,
         child_scope: &ScopePointer<T>,
     ) -> SupertypeResult<DetailedSupertypeDiagnostics<T>> {
+        // Most types fit, and collecting the diagnostics clones the whole of a union for each of its arms that doesn't fit,
+        // even if another one does.
+        if self.supertype_of(child, parent_scope, child_scope).is_supertype() {
+            return SupertypeResult::Supertype;
+        }
         self.supertype_of_impl::<DetailedSupertypeDiagnostics<T>, R2>(child, parent_scope, child_scope).into()
     }
 
@@ -457,14 +462,13 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 
             // At least one of the parents must be a supertype of child.
             (parent @ TypeExpr::Union(parent_a, parent_b), child) => {
-                match (
-                    parent_a.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope),
-                    parent_b.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope),
-                ) {
-                    (Ok(()), _) => Ok(()),
+                let Err(reason_a) = parent_a.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope) else {
+                    return Ok(());
+                };
+                match (reason_a, parent_b.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope)) {
                     (_, Ok(())) => Ok(()),
-                    (Err(Unknown), _) | (_, Err(Unknown)) => Err(Unknown),
-                    (Err(Unrelated(e)), _) => Err(Unrelated(e.add_layer(parent, child, None))),
+                    (Unknown, _) | (_, Err(Unknown)) => Err(Unknown),
+                    (Unrelated(e), _) => Err(Unrelated(e.add_layer(parent, child, None))),
                 }
             }
 

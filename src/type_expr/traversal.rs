@@ -340,6 +340,10 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         };
 
         match (own.as_ref(), other.as_ref()) {
+            // What an operation computes to has no parameters that could get a candidate. First, so that it isn't computed for
+            // each arm of a union.
+            (Self::Operation { .. }, _) => (),
+
             // Unions first so that during candidate collection type type type params get visited by all union variants before being looked up.
             (own @ Self::Union(_, _), other) => {
                 let mut own_arms = Vec::new();
@@ -347,15 +351,16 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                 let (generic, concrete): (Vec<&Self>, Vec<&Self>) =
                     own_arms.into_iter().partition(|arm| arm.contains_type_param());
                 // In `P | C`, the arms of `other` that `C` already covers are no candidates for `P`: `'a' | Unit`
-                // against `O | Unit` gives `O = 'a'`.
+                // against `O | Unit` gives `O = 'a'`. `C` itself has no parameter that could get a candidate.
                 let uncovered = other.without_arms_covered_by(&concrete, &own_scope, &other_scope);
                 for arm in generic {
                     arm.traverse_parallel(&uncovered, &own_scope, &other_scope, infer_other, variance, walker);
                 }
-                for arm in concrete {
-                    arm.traverse_parallel(other, &own_scope, &other_scope, infer_other, variance, walker);
-                }
             }
+
+            // An uninferred parameter takes the union as a whole, `walker` got it above. Each arm and each union nested in
+            // it would only be another candidate to compare with all the others.
+            (own, Self::Union(_, _)) if own.is_uninferred_param(&own_scope) => (),
 
             (own, Self::Union(other_a, other_b)) => {
                 own.traverse_parallel(other_a, &own_scope, &other_scope, infer_other, variance, walker);
@@ -371,21 +376,6 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                 own.traverse_parallel(upper, &own_scope, &other_scope, infer_other, variance, walker);
             }
 
-            (Self::Operation { a, b, operator }, other) => {
-                let (Some(a_normalized), Some(b_normalized)) =
-                    (a.normalize_concrete(&own_scope), b.normalize_concrete(&own_scope))
-                else {
-                    return;
-                };
-                TypeExpr::from(T::operation(&a_normalized, operator, &b_normalized)).traverse_parallel(
-                    other,
-                    &own_scope,
-                    &other_scope,
-                    infer_other,
-                    variance,
-                    walker,
-                );
-            }
             (own, Self::Operation { a, b, operator }) => {
                 let (Some(a_normalized), Some(b_normalized)) =
                     (a.normalize_concrete(&other_scope), b.normalize_concrete(&other_scope))
@@ -656,7 +646,13 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         let mut arms = Vec::new();
         let mut covered_any = false;
         self.traverse_union(scope, &mut |arm, arm_scope| {
-            if covering.iter().any(|cover| cover.supertype_of(arm, covering_scope, arm_scope).is_supertype()) {
+            // As a child, an operation is the concrete type it computes to. Computed here once for all of `covering`.
+            let computed = match arm {
+                Self::Operation { .. } => arm.rigid_form(arm_scope).and_then(|form| form.try_into_concrete().ok()),
+                _ => None,
+            };
+            let child = computed.map_or(Cow::Borrowed(arm), |computed| Cow::Owned(computed.into_scoped()));
+            if covering.iter().any(|cover| cover.supertype_of(&*child, covering_scope, arm_scope).is_supertype()) {
                 covered_any = true;
             } else {
                 arms.push(TypeExpr::scope_portal(arm.clone(), ScopePointer::clone(arm_scope)));
