@@ -193,9 +193,6 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                     flows_of[index].push(flow_idx);
                 }
             }
-            for (_, candidates) in &mut all_candidates {
-                Candidate::drop_union_branch_duplicates(candidates);
-            }
             let awaited: HashMap<_, HashSet<_>> = all_candidates
                 .iter()
                 .map(|(id, candidates)| {
@@ -245,10 +242,9 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                         .filter(|(id, _)| *id == global_id)
                         .flat_map(|(_, candidates)| candidates)
                         .collect();
-                    Candidate::drop_union_branch_duplicates(&mut candidates);
                 }
 
-                candidates.retain(|candidate| !depends_on(candidate, &global_id));
+                retain_arms(&mut candidates, config, |candidate| !depends_on(candidate, &global_id));
                 if !step.allow_uninferred {
                     // Picking from only the inferred candidates would commit the param to a partial view of its flows.
                     // Once the pending candidates get inferred, they might not fit the picked type anymore.
@@ -261,8 +257,12 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                     {
                         continue;
                     }
-                    candidates.retain(|candidate| !candidate.t.contains_uninferred(&candidate.scope));
+                    retain_arms(&mut candidates, config, |candidate| {
+                        !candidate.t.contains_uninferred(&candidate.scope)
+                    });
                 }
+                // Not before: a union that is no candidate must not take one that equals an arm of it with it.
+                Candidate::drop_union_branch_duplicates(&mut candidates);
                 // Candidates that flow into the parameter are lower bounds, those it flows into upper bounds. The
                 // parameter is picked from the lower bounds if it has any, so that a bound from the other side (like
                 // the input of a closure) doesn't widen it.
@@ -389,6 +389,32 @@ fn depends_on<T: Type>(candidate: &Candidate<T>, param: &GlobalParameterId<T>) -
     let mut depends = false;
     candidate.t.visit_referenced_params(&candidate.scope, Follow::Bounds, &mut |id| depends |= id == Some(param));
     depends
+}
+
+/// Keeps the candidates `keep` accepts. Of a union that flows into the parameter, each arm does so too: it keeps those
+/// arms, so that `T` gets `String` from `T | String`.
+fn retain_arms<T: Type>(
+    candidates: &mut Vec<Candidate<T>>,
+    config: &InferenceConfig<T>,
+    keep: impl Fn(&Candidate<T>) -> bool,
+) {
+    if candidates.iter().all(&keep) {
+        return;
+    }
+    let mut kept = Vec::new();
+    for candidate in candidates.drain(..) {
+        if keep(&candidate) {
+            kept.push(candidate);
+        } else if config.respect_variance && candidate.variance == Variance::Covariant {
+            candidate.t.traverse_union_non_context_sensitive(&mut |arm| {
+                let arm = Candidate { t: arm.clone(), ..candidate.clone() };
+                if keep(&arm) {
+                    kept.push(arm);
+                }
+            });
+        }
+    }
+    *candidates = kept;
 }
 
 /// Tests if `from` waits for `to`, directly or through other uninferred parameters.
