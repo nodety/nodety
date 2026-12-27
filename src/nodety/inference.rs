@@ -477,38 +477,33 @@ fn add_bounds_in_cycle<T: Type>(
     param: &GlobalParameterId<T>,
     lower_bounds: &HashMap<GlobalParameterId<T>, Vec<Candidate<T>>>,
 ) {
+    let flows_in = |candidate: &&Candidate<T>| candidate.variance == Variance::Covariant;
     let mut visited = HashSet::from([param.clone()]);
-    let mut pending = candidates.clone();
-    // Each type once: many parameters of a cycle can get the same one.
-    let mut found: Vec<Candidate<T>> = Vec::new();
+    let mut pending: Vec<_> = candidates.iter().filter(flows_in).cloned().collect();
     while let Some(candidate) = pending.pop() {
-        if candidate.variance != Variance::Covariant {
-            continue;
-        }
         candidate.t.traverse_union(&candidate.scope, &mut |arm, scope| {
             let Some(param) = arm.as_param() else { return };
             let Some(scope) = scope.lookup_scope(&param.param_id) else { return };
             let id = GlobalParameterId { scope, local_id: param.param_id };
-            if visited.contains(&id) {
+            if !visited.insert(id.clone()) {
                 return;
             }
-            for bound in lower_bounds.get(&id).into_iter().flatten() {
+            for bound in lower_bounds.get(&id).into_iter().flatten().filter(flows_in) {
                 pending.push(bound.clone());
                 let is_known = bound.t.as_param().is_none() || !bound.t.contains_uninferred(&bound.scope);
-                // The scope only matters for a type with parameters.
+                // Each type once: many parameters of a cycle can get the same one. The scope only matters for a type with
+                // parameters.
                 let is_same = |other: &Candidate<T>| {
                     other.t == bound.t
                         && other.variance == bound.variance
                         && (other.scope == bound.scope || !bound.t.contains_type_param())
                 };
-                if is_known && !candidates.iter().chain(&found).any(is_same) {
-                    found.push(bound.clone());
+                if is_known && !candidates.iter().any(is_same) {
+                    candidates.push(bound.clone());
                 }
             }
-            visited.insert(id);
         });
     }
-    candidates.extend(found.into_iter().filter(|bound| bound.variance == Variance::Covariant));
 }
 
 /// Tests if `from` waits for `to`, directly or through other uninferred parameters.
