@@ -380,8 +380,8 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
                 };
                 own.traverse_parallel(
                     &T::operation(&a_normalized, operator, &b_normalized).into(),
-                    &other_scope,
                     &own_scope,
+                    &other_scope,
                     infer_other,
                     variance,
                     walker,
