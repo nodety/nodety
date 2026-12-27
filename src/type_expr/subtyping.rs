@@ -303,6 +303,34 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             return rigid_supertype_of::<T, D, R, R2>(&parent_form, parent.as_ref(), child.as_ref(), &child_scope);
         }
 
+        // A rigid child is compared as its bound below, but a union arm or what the parent computes to may be the rigid
+        // child itself.
+        if child.rigid_parent_form(&child_scope).is_some() {
+            match parent.as_ref() {
+                TypeExpr::Union(parent_a, parent_b) => {
+                    if [parent_a, parent_b]
+                        .into_iter()
+                        .any(|arm| arm.supertype_of_impl::<D, R2>(child.as_ref(), &parent_scope, &child_scope).is_ok())
+                    {
+                        return Ok(());
+                    }
+                }
+                TypeExpr::Intersection(..)
+                | TypeExpr::Conditional(_)
+                | TypeExpr::Index { .. }
+                | TypeExpr::KeyOf(_)
+                | TypeExpr::Mapped(_) => {
+                    let computed = parent.normalize(&parent_scope);
+                    if std::mem::discriminant(&computed)
+                        != std::mem::discriminant(&parent.clone().into_owned().into_scoped())
+                    {
+                        return computed.supertype_of_impl::<D, R2>(child.as_ref(), &parent_scope, &child_scope);
+                    }
+                }
+                _ => (),
+            }
+        }
+
         match (parent.as_ref(), child.as_ref()) {
             // A bounded child behaves like its upper bound. First so that a bounded parent compares
             // against it.
@@ -790,15 +818,6 @@ fn child_param_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsScopedRef
             &child_boundary_scope,
         );
         if child_registered.is_rigid() {
-            // A union parent may have the rigid parameter itself as an arm, which its bound wouldn't match.
-            if result.is_err()
-                && let TypeExpr::Union(parent_a, parent_b) = parent
-                && [parent_a, parent_b]
-                    .into_iter()
-                    .any(|arm| arm.supertype_of_impl::<D, Rc>(child, parent_scope, child_scope).is_ok())
-            {
-                return Ok(());
-            }
             // A rigid parameter is its bound, so the result is final.
             return result.map_err(|e| e.map_unrelated(|d| d.add_layer(parent, child, None)));
         }

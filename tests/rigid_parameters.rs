@@ -387,3 +387,35 @@ fn an_inferred_parameter_keeps_the_scope_it_was_inferred_in() {
     );
     assert_eq!(program.errors(), []);
 }
+
+/// The parent computes to a rigid parameter or has it as an arm: a supertype of the same one, where the bound of the
+/// child is not.
+#[test]
+fn a_type_computed_to_a_rigid_parameter_is_a_supertype_of_it() {
+    let scope = rigid_scope("<rigid X, rigid N extends Integer>");
+    for parent in
+        ["{a: X}['a']", "X & Any", "1 extends Integer ? X : Never", "{a: X | Unit}['a']", "({a: X}['a']) | Unit"]
+    {
+        assert_eq!(supertype(parent, "X", &scope), SupertypeResult::Supertype, "{parent}");
+        assert_eq!(supertype(parent, "N", &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics), "{parent}");
+    }
+    for parent in ["{a: N + 1}['a']", "(N + 1) | String", "{a: (N + 1) | String}['a']"] {
+        assert_eq!(supertype(parent, "N + 1", &scope), SupertypeResult::Supertype, "{parent}");
+        assert_eq!(supertype(parent, "N + 2", &scope), SupertypeResult::Unrelated(NoSupertypeDiagnostics), "{parent}");
+    }
+}
+
+/// `X` is written into the field `a`, which has the type `X`.
+#[test]
+fn a_rigid_parameter_fits_a_field_of_its_type() {
+    let source = "() -> ({a: X, b: Integer}, 'a', 'b', X)";
+    let write = "<T extends {}, K extends keyof T, V extends T[K]>(T, K, V) -> (T)";
+    let program = |key_port| {
+        Program::new(
+            &[("<rigid X>() -> ()", None), (source, Some(0)), (write, Some(0))],
+            &[(1, 2, 0, 0), (1, 2, key_port, 1), (1, 2, 3, 2)],
+        )
+    };
+    assert_eq!(program(1).errors(), []);
+    assert_eq!(program(2).errors().len(), 1);
+}
