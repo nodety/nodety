@@ -219,10 +219,12 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                             .iter()
                             .map(|candidate| awaited_params(candidate, &node_scopes, config))
                             .partition(|awaited| awaited.contains(id));
+
                         let awaited = if others.is_empty() { own } else { others };
                         (id.clone(), awaited.into_iter().flatten().collect())
                     })
                     .collect();
+
                 let ranks = awaited_first(picks.iter().map(|((id, _), _)| id), &waits_for);
                 picks.sort_by_key(|((id, _), _)| ranks.get(id).copied());
             }
