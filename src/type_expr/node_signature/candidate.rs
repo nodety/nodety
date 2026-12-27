@@ -68,9 +68,28 @@ impl<T: Type> Candidate<T> {
 
             // Discard all candidates that are not within the bounds of the parameter.
             // Or that could widen an in the future.
-            candidates.retain(|c| {
-                bound.supertype_of(&c.t, param_scope, &c.scope).is_supertype() && !c.t.could_widen(&c.scope)
-            });
+            let fits = |t: &ScopedTypeExpr<T>, scope: &ScopePointer<T>| {
+                bound.supertype_of(t, param_scope, scope).is_supertype() && !t.could_widen(scope)
+            };
+            candidates = candidates
+                .into_iter()
+                .filter_map(|candidate| {
+                    if fits(&candidate.t, &candidate.scope) {
+                        return Some(candidate);
+                    }
+                    if !upper_bounds {
+                        return None;
+                    }
+                    // A parameter that flows into a union can be any part of it, so it is the part within the bound.
+                    let mut arms = Vec::new();
+                    candidate.t.traverse_union(&candidate.scope, &mut |arm, scope| {
+                        if fits(arm, scope) {
+                            arms.push(TypeExpr::scope_portal(arm.clone(), ScopePointer::clone(scope)));
+                        }
+                    });
+                    (!arms.is_empty()).then(|| Candidate { t: TypeExpr::from_unions(arms), ..candidate })
+                })
+                .collect();
         }
 
         if candidates.is_empty() {

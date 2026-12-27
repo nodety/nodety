@@ -692,3 +692,28 @@ fn a_union_is_a_single_candidate_of_a_parameter() {
     let candidates: Vec<_> = candidates.into_values().flatten().map(|candidate| candidate.t).collect();
     assert_eq!(candidates, [union]);
 }
+
+/// A parameter that flows into a union wider than its bound is the part of the union within the bound, however the union
+/// is nested.
+#[test]
+fn a_bounded_parameter_flows_into_a_wider_union() {
+    for (union, inferred) in [
+        ("(Integer | String) | Unit", "Integer | String"),
+        ("Integer | (String | Unit)", "Integer | String"),
+        ("Unit | (Integer | String)", "Integer | String"),
+        ("(Boolean | Integer) | (Unit | String)", "Integer | String"),
+        ("Integer | Unit", "Integer"),
+    ] {
+        let output = (sig_u("<T extends Integer | String>() -> (T, Array<T>)"), sig_u(&format!("({union}) -> ()")));
+        let closure = (
+            sig_u("<T extends Integer | String>((T) -> (Integer)) -> (T, Array<T>)"),
+            sig_u(&format!("() -> (({union}) -> (Integer))")),
+        );
+        for ((bounded, other), edge) in [(output, (0, 1, 0, 0)), (closure, (1, 0, 0, 0))] {
+            let nodety = graph(vec![bounded, other, sig_u("<S>(Array<S>) -> (S)")], vec![edge, (0, 2, 1, 0)]);
+            let scopes = nodety.infer(&InferenceConfig::default());
+            assert_eq!(nodety.validate(&scopes), [], "{union}");
+            assert_eq!(expr("S").normalize(&scopes[&NodeIndex::new(2)]), expr(inferred), "{union}");
+        }
+    }
+}
