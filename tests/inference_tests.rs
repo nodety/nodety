@@ -691,3 +691,18 @@ fn a_candidate_that_references_its_own_parameter_is_not_waited_for() {
     let scopes = nodety.infer(&InferenceConfig::default());
     assert_eq!(expr("A").normalize(&scopes[&NodeIndex::new(1)]), expr("String"));
 }
+
+/// The parameters of a generic closure are inferred from the input it flows into, whose inputs are narrower than the
+/// closure's: here `C` of a comparison taking any `index`, flowing into an input called with the index `1`.
+#[test]
+fn a_generic_closure_with_a_wider_input_infers_its_parameters() {
+    let nodety = graph(
+        vec![
+            sig_u("() -> (<C extends {time: Comparable | Unit}>({index: Integer, row: Array<C>}) -> (Integer))"),
+            sig_u("(({index: 1, row: Array<{time: Integer | Unit, club: String}>}) -> (Integer)) -> ()"),
+        ],
+        vec![(0, 1, 0, 0)],
+    );
+    let scopes = nodety.infer(&InferenceConfig::default());
+    assert_eq!(nodety.validate(&scopes), vec![]);
+}
