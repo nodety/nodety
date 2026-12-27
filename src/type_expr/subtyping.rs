@@ -925,16 +925,12 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
     if child.clone().into_scoped().contains_uninferred(child_scope) {
         return Err(Unknown);
     }
-    // The parent splits first: an arm or side may be the same type as the child.
+    // The parent goes first: an arm or what it computes to may be the same type as the child.
     match parent {
         TypeExpr::Union(a, b) => {
             if [a, b].into_iter().any(|arm| arm.supertype_of_impl::<D, Rc>(child, parent_scope, child_scope).is_ok()) {
                 return Ok(());
             }
-        }
-        TypeExpr::Intersection(a, b) => {
-            a.supertype_of_impl::<D, Rc>(child, parent_scope, child_scope)?;
-            return b.supertype_of_impl::<D, Rc>(child, parent_scope, child_scope);
         }
         TypeExpr::Index { .. } | TypeExpr::Conditional(_) | TypeExpr::Mapped(_) => {
             let computed = parent.normalize(parent_scope);
@@ -946,10 +942,6 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
     }
     let widened = match child {
         TypeExpr::Intersection(a, b) => {
-            if [a, b].into_iter().any(|side| parent.supertype_of_impl::<D, Rc>(side, parent_scope, child_scope).is_ok())
-            {
-                return Ok(());
-            }
             let [a, b] = [a, b].map(|side| side.widen_rigid_parameters(child_scope));
             TypeExpr::intersection(&a, &b, child_scope, child_scope)
         }
@@ -969,10 +961,42 @@ fn computed_over_rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsS
         }
         _ => None,
     };
-    let (widened, widened_scope) = widened.ok_or(Unknown)?;
-    parent
-        .supertype_of_impl::<D, ScopedTypeRef<T>>(&widened, parent_scope, &widened_scope)
-        .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, child, None)))
+    // Both intersections as lists, so that a nested one isn't compared again on every level.
+    let child_sides = match child {
+        TypeExpr::Intersection(..) => intersection_sides(child, child_scope),
+        _ => vec![],
+    };
+    for (parent, parent_scope) in &intersection_sides(parent, parent_scope) {
+        if child_sides.iter().any(|(side, scope)| parent.supertype_of(side, parent_scope, scope).is_supertype()) {
+            continue;
+        }
+        let (widened, widened_scope) = widened.as_ref().ok_or(Unknown)?;
+        parent
+            .supertype_of_impl::<D, ScopedTypeRef<T>>(widened, parent_scope, widened_scope)
+            .map_err(|e| e.map_unrelated(|d| d.add_layer(parent, child, None)))?;
+    }
+    Ok(())
+}
+
+/// The types that `expr` is the intersection of, or `expr` alone if it is no intersection.
+fn intersection_sides<T: Type, R: AsScopedRef<T>>(
+    expr: &TypeExpr<T, R>,
+    scope: &ScopePointer<T>,
+) -> Vec<(ScopedTypeExpr<T>, ScopePointer<T>)> {
+    let mut sides = Vec::new();
+    let mut pending = vec![(expr.clone().into_scoped(), ScopePointer::clone(scope))];
+    while let Some((expr, scope)) = pending.pop() {
+        match expr {
+            TypeExpr::Intersection(a, b) => pending.extend([(*b, ScopePointer::clone(&scope)), (*a, scope)]),
+            TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr, scope }) => pending.push((*expr, scope)),
+            TypeExpr::Ref(ScopedTypeRef::Param(param)) => match scope.lookup_inferred(&param.param_id) {
+                Some(inferred) => pending.push(inferred),
+                None => sides.push((TypeExpr::Ref(ScopedTypeRef::Param(param)), scope)),
+            },
+            side => sides.push((side, scope)),
+        }
+    }
+    sides
 }
 
 /// `parent` has the [rigid_form](TypeExpr::rigid_form) `parent_form`, which references a rigid parameter: it is a
@@ -1005,6 +1029,14 @@ fn rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsScopedRef<T>, R
                 }
             }
         },
+        // An intersection with a rigid parameter is a subtype of that parameter.
+        TypeExpr::Intersection(..)
+            if intersection_sides(child, child_scope)
+                .iter()
+                .any(|(side, scope)| side.rigid_form(scope).as_ref() == Some(parent_form)) =>
+        {
+            return Ok(());
+        }
         // Computed types that may compute to a union or to an expression over rigid parameters.
         TypeExpr::Intersection(..)
         | TypeExpr::Conditional(_)
@@ -1014,14 +1046,6 @@ fn rigid_supertype_of<T: Type, D: SupertypeDiagnostics<T>, Rp: AsScopedRef<T>, R
             let normalized = child.normalize(child_scope);
             if std::mem::discriminant(&normalized) != std::mem::discriminant(&child.clone().into_scoped()) {
                 return rigid_supertype_of(parent_form, parent, &normalized, child_scope);
-            }
-            // An intersection with a rigid parameter is a subtype of that parameter.
-            if let TypeExpr::Intersection(a, b) = child
-                && [a, b].into_iter().any(|side| {
-                    rigid_supertype_of::<T, D, Rp, Rc>(parent_form, parent, side.as_ref(), child_scope).is_ok()
-                })
-            {
-                return Ok(());
             }
         }
         _ => (),
