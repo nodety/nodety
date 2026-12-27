@@ -501,9 +501,16 @@ fn a_field_of_a_rigid_type_is_the_field_of_its_bound() {
     let in_a_field = "{x: C & {b: Integer}}['x']";
     assert_eq!(supertype(in_a_field, in_a_field, &scope), SupertypeResult::Supertype);
     // `C` may have a field `b` of any type.
-    for parent in ["Integer", "Unit"] {
-        assert_ne!(supertype(parent, "C['b']", &scope), SupertypeResult::Supertype, "{parent}");
+    for child in ["C['b']", "(C | {b: Integer})['b']", "(C & {c: Integer})['b']"] {
+        for parent in ["Integer", "Unit"] {
+            assert_ne!(supertype(parent, child, &scope), SupertypeResult::Supertype, "{child}");
+        }
     }
+    for child in ["(C | {a: 1, b: 2})['a']", "(C & {c: Integer})['c']", "{[P in keyof C]: Integer}['a']"] {
+        assert_eq!(supertype("Integer", child, &scope), SupertypeResult::Supertype, "{child}");
+    }
+    assert_eq!(supertype("keyof (C & {c: Integer})", "'a'", &scope), SupertypeResult::Supertype);
+    assert_ne!(supertype("keyof (C & {c: Integer})", "'b'", &scope), SupertypeResult::Supertype);
     assert_ne!(supertype("C['a']", "1", &scope), SupertypeResult::Supertype);
 }
 
