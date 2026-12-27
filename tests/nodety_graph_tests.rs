@@ -207,3 +207,11 @@ fn test_validate_generic_closure_with_edges() {
     let errors = engine.validate(&engine.infer(&InferenceConfig::default()));
     assert!(errors.is_empty());
 }
+
+/// The bound of the nested signature refers to its own parameter from the source of a mapped type.
+#[test]
+fn test_add_node_with_cyclic_bound_in_a_mapped_type() {
+    let nested = "(<T extends {[K in keyof (T extends Unit ? T : Integer)]: K}>() -> ()) -> ()";
+    let signature: NodeSignature<DemoType> = nested.parse().unwrap();
+    assert!(Nodety::new().add_node(signature).is_err());
+}

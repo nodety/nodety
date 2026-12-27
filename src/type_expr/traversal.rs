@@ -1,7 +1,7 @@
 use crate::{
     Type, TypeExpr,
-    scope::{GlobalParameterId, ScopePointer},
-    type_expr::{ScopedTypeRef, TypeRef, subtyping::SupertypeResult},
+    scope::{GlobalParameterId, LocalParamID, ScopePointer},
+    type_expr::{ParamRef, ScopedTypeRef, TypeRef, subtyping::SupertypeResult},
 };
 use std::{borrow::Cow, collections::HashSet};
 
@@ -59,6 +59,68 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
             },
             true,
         );
+    }
+
+    /// Calls `visit` for every reference to a type parameter as `self` is written, with whether the parameter is
+    /// defined outside of `self`. References to the key of a mapped type are left out.
+    ///
+    /// Evaluates nothing, so it needs no scope and also ends if parameters are bound by themselves.
+    pub(crate) fn visit_written_params(&self, visit: &mut impl FnMut(&ParamRef, bool)) {
+        self.visit_params_defined_by(&mut Vec::new(), &ScopePointer::new_root(), visit);
+    }
+
+    /// `defined` are the parameters defined around `self` within `scope`, innermost last.
+    fn visit_params_defined_by(
+        &self,
+        defined: &mut Vec<(LocalParamID, Definition)>,
+        scope: &ScopePointer<T>,
+        visit: &mut impl FnMut(&ParamRef, bool),
+    ) {
+        let outer = defined.len();
+        match self {
+            Self::Type(_) | Self::Any | Self::Never => (),
+            Self::Ref(ScopedTypeRef::Param(param)) => {
+                match defined.iter().rev().find(|(id, _)| *id == param.param_id) {
+                    Some((_, Definition::MappedKey)) => (),
+                    Some((_, Definition::Parameter)) => visit(param, false),
+                    None => visit(param, scope.lookup(&param.param_id).is_none()),
+                }
+            }
+            Self::Ref(ScopedTypeRef::ScopedExpr { expr, scope }) => {
+                expr.visit_params_defined_by(&mut Vec::new(), scope, visit);
+            }
+            Self::KeyOf(expr) => expr.visit_params_defined_by(defined, scope, visit),
+            Self::Operation { a, b, .. }
+            | Self::Index { expr: a, index: b }
+            | Self::Union(a, b)
+            | Self::Intersection(a, b)
+            | Self::Bounded { lower: a, upper: b } => {
+                a.visit_params_defined_by(defined, scope, visit);
+                b.visit_params_defined_by(defined, scope, visit);
+            }
+            Self::Constructor { parameters, .. } => {
+                parameters.values().for_each(|p| p.visit_params_defined_by(defined, scope, visit));
+            }
+            Self::PortTypes(ports) => ports.iter().for_each(|p| p.visit_params_defined_by(defined, scope, visit)),
+            Self::NodeSignature(sig) => {
+                defined.extend(sig.parameters.keys().map(|id| (*id, Definition::Parameter)));
+                [&sig.inputs, &sig.outputs, &sig.effects, &sig.handles]
+                    .into_iter()
+                    .chain(sig.parameters.values().flat_map(|param| param.bound.iter().chain(&param.default)))
+                    .for_each(|t| t.visit_params_defined_by(defined, scope, visit));
+            }
+            Self::Conditional(conditional) => {
+                [&conditional.t_test, &conditional.t_test_bound, &conditional.t_then, &conditional.t_else]
+                    .into_iter()
+                    .for_each(|t| t.visit_params_defined_by(defined, scope, visit));
+            }
+            Self::Mapped(mapped) => {
+                mapped.source.visit_params_defined_by(defined, scope, visit);
+                defined.push((mapped.key_param, Definition::MappedKey));
+                mapped.value.visit_params_defined_by(defined, scope, visit);
+            }
+        }
+        defined.truncate(outer);
     }
 
     /// The type parameters `self` references, directly or through the inferred types of the parameters it
@@ -686,6 +748,12 @@ impl<T: Type> TypeExpr<T, ScopedTypeRef<T>> {
         );
         self
     }
+}
+
+/// What defines a type parameter within an expression.
+enum Definition {
+    Parameter,
+    MappedKey,
 }
 
 /// The direction of the flow at a position of a type that collects candidates from another type. It turns around in
