@@ -104,13 +104,39 @@ pub trait SupertypeDiagnostics<T: Type>: Debug {
     ) -> Self;
 }
 
-/// With `ANY_REASON`, `Unknown` may be reported as `Unrelated` and the other way round, for callers that only ask whether
-/// the types fit.
 #[derive(Debug)]
-pub struct NoSupertypeDiagnostics<const ANY_REASON: bool = false>;
+pub struct NoSupertypeDiagnostics;
 
-impl<T: Type, const ANY_REASON: bool> SupertypeDiagnostics<T> for NoSupertypeDiagnostics<ANY_REASON> {
-    const ANY_REASON: bool = ANY_REASON;
+impl<T: Type> SupertypeDiagnostics<T> for NoSupertypeDiagnostics {
+    fn new<Rp: AsScopedRef<T>, Rc: AsScopedRef<T>>(
+        _parent: &TypeExpr<T, Rp>,
+        _child: &TypeExpr<T, Rc>,
+        _reason: Option<NoSupertypeLayerReason>,
+    ) -> Self {
+        NoSupertypeDiagnostics
+    }
+
+    fn new_empty() -> Self {
+        Self
+    }
+
+    fn add_layer<Rp: AsScopedRef<T>, Rc: AsScopedRef<T>>(
+        self,
+        _parent: &TypeExpr<T, Rp>,
+        _child: &TypeExpr<T, Rc>,
+        _reason: Option<NoSupertypeLayerReason>,
+    ) -> Self {
+        // Discard data
+        self
+    }
+}
+
+/// For [TypeExpr::is_supertype_of].
+#[derive(Debug)]
+struct AnyReason;
+
+impl<T: Type> SupertypeDiagnostics<T> for AnyReason {
+    const ANY_REASON: bool = true;
 
     fn new<Rp: AsScopedRef<T>, Rc: AsScopedRef<T>>(
         _parent: &TypeExpr<T, Rp>,
@@ -287,7 +313,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         parent_scope: &ScopePointer<T>,
         child_scope: &ScopePointer<T>,
     ) -> bool {
-        self.supertype_of_impl::<NoSupertypeDiagnostics<true>, R2>(child, parent_scope, child_scope).is_ok()
+        self.supertype_of_impl::<AnyReason, R2>(child, parent_scope, child_scope).is_ok()
     }
 
     /// Generic over the reference kind of both `self` and `child` independently — see [Self::supertype_of_naive].
