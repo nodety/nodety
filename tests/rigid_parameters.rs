@@ -493,9 +493,30 @@ fn a_field_of_a_rigid_type_is_the_field_of_its_bound() {
         supertype("Integer", "{a: 1, b: String}[K]", &scope),
         SupertypeResult::Unrelated(NoSupertypeDiagnostics)
     );
+    let in_a_field = "{x: C & {b: Integer}}['x']";
+    assert_eq!(supertype(in_a_field, in_a_field, &scope), SupertypeResult::Supertype);
     // `C` may have a field `b` of any type.
     for parent in ["Integer", "Unit"] {
         assert_ne!(supertype(parent, "C['b']", &scope), SupertypeResult::Supertype, "{parent}");
     }
     assert_ne!(supertype("C['a']", "1", &scope), SupertypeResult::Supertype);
+}
+
+/// The key is a parameter of the body too, bound by the keys of the unknown rows.
+#[test]
+fn a_rigid_key_indexes_the_type_it_belongs_to() {
+    let read = "<T extends {}, K extends keyof T>(T, K) -> (T[K])";
+    let program = |sink| {
+        Program::new(
+            &[
+                ("<rigid C extends {}, rigid N extends keyof C>() -> ()", None),
+                ("() -> (C, N)", Some(0)),
+                (read, Some(0)),
+                (sink, Some(0)),
+            ],
+            &[(1, 2, 0, 0), (1, 2, 1, 1), (2, 3, 0, 0)],
+        )
+    };
+    assert_eq!(program("(C[N]) -> ()").errors(), []);
+    assert_eq!(program("(Integer) -> ()").errors().len(), 1);
 }
