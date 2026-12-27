@@ -7,7 +7,7 @@ use nodety::{
     demo_type::DemoType,
     inference::{InferenceConfig, InferenceStep},
     nodety::{Edge, Node},
-    scope::LocalParamID,
+    scope::{LocalParamID, Scope, ScopePointer, type_parameter::TypeParameter},
     type_expr::{ScopedTypeRef, TypeExpr},
 };
 use petgraph::graph::NodeIndex;
@@ -678,4 +678,17 @@ fn a_closure_with_a_wider_input_infers_the_parameters_next_to_it() {
     assert_eq!(nodety.validate(&scopes), vec![]);
     let inferred_t = scopes[&NodeIndex::from(1)].lookup_inferred(&LocalParamID::from("T")).unwrap();
     assert_eq!(inferred_t.0, Type(String(None)));
+}
+
+/// Each arm and each union nested in it as a further candidate would be compared with all the others, which took cubic
+/// time in the number of arms.
+#[test]
+fn a_union_is_a_single_candidate_of_a_parameter() {
+    let mut scope = Scope::new_root();
+    scope.define("T".into(), TypeParameter::default());
+    let scope = ScopePointer::new(scope);
+    let union = expr("1 | 2 | 3 | 4 | 5");
+    let candidates = expr("T").collect_candidates(&union, &scope, &ScopePointer::new_root(), true, false);
+    let candidates: Vec<_> = candidates.into_values().flatten().map(|candidate| candidate.t).collect();
+    assert_eq!(candidates, [union]);
 }

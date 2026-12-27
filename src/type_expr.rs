@@ -627,6 +627,10 @@ impl<T: Type> ScopedTypeExpr<T> {
         contains_uninferred
     }
 
+    fn is_uninferred_param(&self, scope: &ScopePointer<T>) -> bool {
+        self.as_param().and_then(|param| scope.lookup(&param.param_id)).is_some_and(|(param, _)| param.is_uninferred())
+    }
+
     /// Tests if the expression references the needle anywhere in its structure, also through the inferred types of
     /// the parameters it references (see [Self::referenced_params]).
     /// # Parameters

@@ -457,14 +457,13 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
 
             // At least one of the parents must be a supertype of child.
             (parent @ TypeExpr::Union(parent_a, parent_b), child) => {
-                match (
-                    parent_a.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope),
-                    parent_b.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope),
-                ) {
-                    (Ok(()), _) => Ok(()),
+                let Err(reason_a) = parent_a.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope) else {
+                    return Ok(());
+                };
+                match (reason_a, parent_b.supertype_of_impl::<D, R2>(child, &parent_scope, &child_scope)) {
                     (_, Ok(())) => Ok(()),
-                    (Err(Unknown), _) | (_, Err(Unknown)) => Err(Unknown),
-                    (Err(Unrelated(e)), _) => Err(Unrelated(e.add_layer(parent, child, None))),
+                    (Unknown, _) | (_, Err(Unknown)) => Err(Unknown),
+                    (Unrelated(e), _) => Err(Unrelated(e.add_layer(parent, child, None))),
                 }
             }
 
