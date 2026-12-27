@@ -1,11 +1,11 @@
 //! Validation of node graphs and type checking.
 use crate::nodety::Nodety;
 use crate::nodety::inference::Scopes;
-use crate::scope::{GlobalParameterId, ScopePointer};
+use crate::scope::ScopePointer;
 use crate::r#type::Type;
 use crate::type_expr::{
     ConcreteTypeExpr, ScopedTypeExpr, TypeExpr, TypeExprValidationError,
-    node_signature::candidate::Candidate,
+    candidate_collection::ParamCandidates,
     subtyping::{DetailedSupertypeDiagnostics, SupertypeResult},
     traversal::Variance,
 };
@@ -412,10 +412,8 @@ fn unknown_flow_error<T: Type>(
 
 /// The diagnostics of the first candidate from below outside of the fully inferred bound of its uninferred
 /// parameter, see [unknown_flow_error].
-fn bound_exceeded<T: Type>(
-    candidates: Vec<(GlobalParameterId<T>, Vec<Candidate<T>>)>,
-) -> Option<DetailedSupertypeDiagnostics<T>> {
-    for (global_id, candidates) in candidates {
+fn bound_exceeded<T: Type>(params: Vec<ParamCandidates<T>>) -> Option<DetailedSupertypeDiagnostics<T>> {
+    for ParamCandidates { id: global_id, candidates, .. } in params {
         let Some((var, param_scope)) = global_id.scope.lookup(&global_id.local_id) else {
             continue;
         };

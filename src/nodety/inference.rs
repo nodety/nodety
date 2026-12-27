@@ -8,12 +8,14 @@ use crate::{
     r#type::Type,
     type_expr::{
         ScopedTypeExpr, TypeExpr,
+        candidate_collection::ParamCandidates,
         conditional::Conditional,
         node_signature::candidate::Candidate,
         traversal::{Follow, Variance},
     },
 };
-use petgraph::graph::NodeIndex;
+use petgraph::algo::kosaraju_scc;
+use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::{EdgeRef, IntoEdgeReferences, IntoNodeReferences};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -175,33 +177,41 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
         // Set after a strict pass without progress: parameters then stop waiting for the parameters that in turn wait for
         // them. Such a cycle (e.g. a closure whose output depends on its input) can only be entered from outside.
         let mut break_cycles = false;
+        // Set after a pass that broke cycles without progress: parameters then stop waiting for what hides their
+        // candidates, which may never get inferred.
+        let mut ignore_hidden = step.allow_uninferred;
         loop {
             // Candidate collection, in the order of the flows: picking one parameter changes the candidates of the
             // next ones, so hash order would make the result random.
-            let mut all_candidates: Vec<(GlobalParameterId<T>, Vec<Candidate<T>>)> = Vec::new();
-            // The flows each parameter's candidates come from, by index into `flows`.
-            let mut flows_of: Vec<Vec<usize>> = Vec::new();
+            // Each parameter with the flows it comes from, by index into `flows`.
+            let mut params: Vec<(ParamCandidates<T>, Vec<usize>)> = Vec::new();
             let mut index_of = HashMap::new();
             for (flow_idx, flow) in flows.iter().enumerate() {
-                for (global_param_id, candidate) in flow_candidates(flow, step, config) {
-                    let index = *index_of.entry(global_param_id.clone()).or_insert_with(|| {
-                        all_candidates.push((global_param_id, Vec::new()));
-                        flows_of.push(Vec::new());
-                        all_candidates.len() - 1
+                for found in flow_candidates(flow, step, config) {
+                    let index = *index_of.entry(found.id.clone()).or_insert_with(|| {
+                        let param = ParamCandidates { id: found.id, candidates: Vec::new(), hidden_by: Vec::new() };
+                        params.push((param, Vec::new()));
+                        params.len() - 1
                     });
-                    all_candidates[index].1.extend(candidate);
-                    flows_of[index].push(flow_idx);
+                    let (param, param_flows) = &mut params[index];
+                    param.candidates.extend(found.candidates);
+                    if !ignore_hidden {
+                        param.hidden_by.extend(found.hidden_by);
+                    }
+                    param_flows.push(flow_idx);
                 }
             }
-            for (_, candidates) in &mut all_candidates {
-                Candidate::drop_union_branch_duplicates(candidates);
+            for (param, _) in &mut params {
+                Candidate::drop_union_branch_duplicates(&mut param.candidates);
             }
-            let awaited: HashMap<_, HashSet<_>> = all_candidates
+            let awaited: HashMap<_, HashSet<_>> = params
                 .iter()
-                .map(|(id, candidates)| {
-                    (id.clone(), candidates.iter().flat_map(|c| awaited_params(c, &node_scopes, config)).collect())
+                .map(|(param, _)| {
+                    let awaited = param.candidates.iter().flat_map(|c| awaited_params(c, &node_scopes, config));
+                    (param.id.clone(), awaited.collect())
                 })
                 .collect();
+            let cycle_of = if break_cycles { cycles(&awaited) } else { HashMap::new() };
             let mut progress = false;
             // The parameters this pass inferred. Candidates that waited for one of them were collected before it got
             // inferred, so they are stale (e.g. a union's covered arms couldn't be subtracted yet): they get collected
@@ -210,64 +220,81 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
             let mut inferred_in_pass: HashSet<GlobalParameterId<T>> = HashSet::new();
 
             // Candidate picking
-            let mut picks: Vec<_> = all_candidates.into_iter().zip(flows_of).collect();
             if !step.allow_uninferred && !break_cycles {
                 // Each parameter after those it waits for, so that one pass infers all of them, whatever the order of the
                 // flows. Otherwise a chain of nodes could take a pass over all flows for each of its nodes.
-                let waits_for = picks
+                let waits_for = params
                     .iter()
-                    .map(|((id, candidates), _)| {
+                    .map(|(param, _)| {
                         // A candidate that references its own parameter is not picked, so it only counts without another.
-                        let (own, others): (Vec<_>, Vec<_>) = candidates
-                            .iter()
+                        let (own, others): (Vec<_>, Vec<_>) = param
+                            .pending()
                             .map(|candidate| awaited_params(candidate, &node_scopes, config))
-                            .partition(|awaited| awaited.contains(id));
+                            .partition(|awaited| awaited.contains(&param.id));
 
                         let awaited = if others.is_empty() { own } else { others };
-                        (id.clone(), awaited.into_iter().flatten().collect())
+                        (param.id.clone(), awaited.into_iter().flatten().collect())
                     })
                     .collect();
 
-                let ranks = awaited_first(picks.iter().map(|((id, _), _)| id), &waits_for);
-                picks.sort_by_key(|((id, _), _)| ranks.get(id).copied());
+                let ranks = awaited_first(params.iter().map(|(param, _)| &param.id), &waits_for);
+                params.sort_by_key(|(param, _)| ranks.get(&param.id).copied());
             }
-            for ((global_id, mut candidates), param_flows) in picks {
+            for (mut param, param_flows) in params {
+                let global_id = param.id.clone();
                 let Some((registered_param, param_scope)) = global_id.scope.lookup(&global_id.local_id) else {
                     continue;
                 };
                 if registered_param.is_inferred() {
                     continue;
                 }
-                if awaited.get(&global_id).is_some_and(|ids| ids.iter().any(|id| inferred_in_pass.contains(id))) {
-                    candidates = param_flows
-                        .iter()
-                        .flat_map(|&flow_idx| flow_candidates(&flows[flow_idx], step, config))
-                        .filter(|(id, _)| *id == global_id)
-                        .flat_map(|(_, candidates)| candidates)
-                        .collect();
-                    Candidate::drop_union_branch_duplicates(&mut candidates);
+                if awaited.get(&global_id).is_some_and(|ids| ids.iter().any(|id| inferred_in_pass.contains(id)))
+                    || param.hidden_by.iter().any(|hidden_by| !hidden_by.t.contains_uninferred(&hidden_by.scope))
+                {
+                    param.candidates.clear();
+                    param.hidden_by.clear();
+                    for &flow_idx in &param_flows {
+                        for found in flow_candidates(&flows[flow_idx], step, config) {
+                            if found.id == global_id {
+                                param.candidates.extend(found.candidates);
+                                param.hidden_by.extend(found.hidden_by);
+                            }
+                        }
+                    }
+                    if ignore_hidden {
+                        param.hidden_by.clear();
+                    }
+                    Candidate::drop_union_branch_duplicates(&mut param.candidates);
                 }
 
-                candidates.retain(|candidate| !depends_on(candidate, &global_id));
+                param.candidates.retain(|candidate| !depends_on(candidate, &global_id));
+                param.hidden_by.retain(|hidden_by| !depends_on(hidden_by, &global_id));
                 if !step.allow_uninferred {
                     // Picking from only the inferred candidates would commit the param to a partial view of its flows.
                     // Once the pending candidates get inferred, they might not fit the picked type anymore.
+                    let known = awaited.get(&global_id);
                     let blocks = |awaited_id: &GlobalParameterId<T>| {
-                        !break_cycles || !awaits_transitively(awaited_id, &global_id, &awaited)
+                        // Cheaper than to look for a way back: whether this pass started with the two in a cycle.
+                        let in_no_cycle = || {
+                            known.is_some_and(|known| known.contains(awaited_id))
+                                && cycle_of.get(awaited_id) != cycle_of.get(&global_id)
+                        };
+                        !break_cycles || in_no_cycle() || !awaits_transitively(awaited_id, &global_id, &awaited)
                     };
-                    if candidates
-                        .iter()
+                    if param
+                        .pending()
                         .any(|candidate| awaited_params(candidate, &node_scopes, config).iter().any(blocks))
                     {
                         continue;
                     }
-                    candidates.retain(|candidate| !candidate.t.contains_uninferred(&candidate.scope));
+                    param.candidates.retain(|candidate| !candidate.t.contains_uninferred(&candidate.scope));
                 }
                 // Candidates that flow into the parameter are lower bounds, those it flows into upper bounds. The
                 // parameter is picked from the lower bounds if it has any, so that a bound from the other side (like
                 // the input of a closure) doesn't widen it.
                 let backward = step.direction == InferenceDirection::Backward;
-                let (lower, upper): (Vec<_>, Vec<_>) = candidates
+                let (lower, upper): (Vec<_>, Vec<_>) = param
+                    .candidates
                     .into_iter()
                     .partition(|candidate| !config.respect_variance || candidate.variance == Variance::Covariant);
                 // In a forward pass, a parameter with only upper bounds (from the inputs of closures) waits for the
@@ -302,15 +329,17 @@ pub fn infer<T: Type>(mut flows: Vec<Flow<T>>, config: &InferenceConfig<T>) {
                 }
             }
             if !progress {
-                if step.allow_uninferred || break_cycles {
+                if ignore_hidden {
                     // The current stage didn't produce any progress.
                     // Move on to the next step.
                     break;
                 }
+                ignore_hidden = break_cycles;
                 break_cycles = true;
                 continue;
             }
             break_cycles = false;
+            ignore_hidden = step.allow_uninferred;
         }
     }
 }
@@ -321,8 +350,8 @@ fn flow_candidates<T: Type>(
     flow: &Flow<T>,
     step: &InferenceStep,
     config: &InferenceConfig<T>,
-) -> Vec<(GlobalParameterId<T>, Vec<Candidate<T>>)> {
-    let mut candidates = if step.direction == InferenceDirection::Forward {
+) -> Vec<ParamCandidates<T>> {
+    let mut params = if step.direction == InferenceDirection::Forward {
         flow.target.collect_candidates_in_order(
             &flow.source,
             &flow.target_scope,
@@ -342,9 +371,9 @@ fn flow_candidates<T: Type>(
         )
     };
     if let Some(restrictions) = &config.restrictions {
-        candidates.retain(|(id, _)| restrictions.contains(id));
+        params.retain(|param| restrictions.contains(&param.id));
     }
-    candidates
+    params
 }
 
 /// The scopes of all flows including their ancestors. Parameters defined in these scopes can be inferred by the flows.
@@ -408,6 +437,24 @@ fn awaits_transitively<T: Type>(
         }
     }
     false
+}
+
+/// The cycle each parameter is in: all that wait for each other have the same number.
+fn cycles<T: Type>(
+    awaited: &HashMap<GlobalParameterId<T>, HashSet<GlobalParameterId<T>>>,
+) -> HashMap<&GlobalParameterId<T>, usize> {
+    let mut graph = DiGraph::<&GlobalParameterId<T>, ()>::new();
+    let nodes: HashMap<_, _> = awaited.keys().map(|id| (id, graph.add_node(id))).collect();
+    for (id, awaited) in awaited {
+        for awaited_node in awaited.iter().filter_map(|awaited| nodes.get(awaited)) {
+            graph.add_edge(nodes[id], *awaited_node, ());
+        }
+    }
+    let cycles = kosaraju_scc(&graph).into_iter().enumerate();
+    cycles
+        .flat_map(|(cycle, nodes)| nodes.into_iter().map(move |node| (node, cycle)))
+        .map(|(node, cycle)| (graph[node], cycle))
+        .collect()
 }
 
 /// The rank of each parameter in an order in which it comes after those it waits for, except in a cycle.
