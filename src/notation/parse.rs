@@ -203,7 +203,8 @@ fn parse_type_expr_operation<T: ParsableType, R: ParamTypeRef>(input: &str) -> I
 fn parse_type_expr_conditional<T: ParsableType, R: ParamTypeRef>(input: &str) -> IResult<&str, TypeExpr<T, R>> {
     (
         parse_atomic_type_expr,
-        ws1(tag("extends")),
+        // The whitespace before it is optional, because a record takes the whitespace after it.
+        delimited(multispace0, tag("extends"), multispace1),
         parse_atomic_type_expr,
         ws0(char('?')),
         parse_atomic_type_expr,

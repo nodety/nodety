@@ -1,4 +1,4 @@
-use crate::common::{expr, sig, sig_u};
+use crate::common::{expr, expr_u, sig, sig_u};
 use assert_matches::assert_matches;
 use maplit::btreemap;
 use nodety::demo_type::{DemoType, SIUnit};
@@ -404,4 +404,11 @@ fn test_type_parameters_from_str_display_roundtrip() {
 
     let empty: TypeParameters<DemoType, ParamRef> = "<>".parse().unwrap();
     assert_eq!(empty.to_string(), "<>");
+}
+
+/// A record and an SI unit take the whitespace after them, which the conditional then doesn't see.
+#[test]
+fn test_parse_conditional_testing_a_record() {
+    assert_eq!(expr_u("{a: T} extends {} ? T : Never"), expr_u("({a: T}) extends {} ? T : Never"));
+    assert_eq!(expr_u("SI(1, 1) extends AnySI ? T : Never"), expr_u("(SI(1, 1)) extends AnySI ? T : Never"));
 }
