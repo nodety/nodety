@@ -120,6 +120,19 @@ fn test_update_node_reparent() {
     assert!(nodety.remove_node(a).is_ok());
 }
 
+/// The signature of an updated node is valid in the scope of its new parent, not in the one of its old parent.
+#[test]
+fn test_update_node_validates_in_the_scope_of_the_new_parent() {
+    let mut nodety = Nodety::<DemoType>::new();
+    let parent = nodety.add_node(sig_u("<T>(T) -> ()")).unwrap();
+    let node = nodety.add_node(sig_u("() -> ()")).unwrap();
+
+    nodety.update_node(node, Node::new_child(sig_u("() -> (T)"), parent)).unwrap();
+
+    let result = nodety.update_node(node, sig_u("() -> (T)"));
+    assert_matches!(result, Err(nodety::nodety::NodetyError::TypeExprValidationError(_)));
+}
+
 #[test]
 fn test_remove_node_with_children_fails() {
     let mut nodety = Nodety::<DemoType>::new();
@@ -206,4 +219,16 @@ fn test_validate_generic_closure_with_edges() {
     let engine = graph(vec![sig_u("() -> (Array<Integer>)"), sig_u("<T>(Array<T>) -> ()")], vec![(0, 1, 0, 0)]);
     let errors = engine.validate(&engine.infer(&InferenceConfig::default()));
     assert!(errors.is_empty());
+}
+
+/// The cycle is in the source of a mapped type, or in a signature within it.
+#[test]
+fn test_add_node_with_cyclic_bound_in_a_mapped_type() {
+    for signature in [
+        "(<T extends {[K in keyof (T extends Unit ? T : Integer)]: K}>() -> ()) -> ()",
+        "({[K in keyof ((<A extends A>(A) -> (A)) extends (<A extends A>(A) -> (A)) ? Any : Any)]: Any}) -> ()",
+    ] {
+        let signature: NodeSignature<DemoType> = signature.parse().unwrap();
+        assert!(Nodety::new().add_node(signature).is_err());
+    }
 }

@@ -88,13 +88,10 @@ pub fn format_type_params<T: FormattableType, R: UnscopedRef>(
 }
 
 fn format_type_param(param_id: LocalParamID, f: &mut std::fmt::Formatter<'_>) -> fmt::Result {
-    if (param_id.0 as u8).is_ascii_lowercase() || (param_id.0 as u8).is_ascii_uppercase() {
-        let c = param_id.0 as u8 as char;
-        write!(f, "{c}")?;
-    } else {
-        write!(f, "#{}", param_id.0)?;
+    match u8::try_from(param_id.0) {
+        Ok(letter) if letter.is_ascii_alphabetic() => write!(f, "{}", letter as char),
+        _ => write!(f, "#{}", param_id.0),
     }
-    Ok(())
 }
 
 impl<T: FormattableType, R: UnscopedRef> fmt::Display for TypeParameters<T, R> {

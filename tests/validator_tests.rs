@@ -236,6 +236,16 @@ fn test_runtime_panicked() {
     assert_eq!(errors, []);
 }
 
+/// An edge to a port the node doesn't have is ignored. It doesn't make the ports before it required.
+///  |Integer| ----- |Integer|
+///  |Integer| ----- (port 2)
+#[test]
+fn test_validate_edge_past_the_last_input() {
+    let engine = graph(vec![sig_u("() -> (Integer)"), sig_u("(Integer) -> ()")], vec![(0, 1, 0, 0), (0, 1, 0, 2)]);
+    let errors = engine.validate(&engine.infer(&InferenceConfig::default()));
+    assert_eq!(errors, []);
+}
+
 #[test]
 fn test_validate_multiple_edges_on_one_input() {
     let mut nodety = Nodety::<DemoType>::new();
