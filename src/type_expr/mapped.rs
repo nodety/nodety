@@ -107,8 +107,8 @@ impl<T: Type, R: AsScopedRef<T>> Mapped<T, R> {
             TypeExpr::Type(_) | TypeExpr::Any | TypeExpr::Never => Some(source.clone()),
             TypeExpr::Ref(r) => match r.view() {
                 ScopedRefView::Param(param) => {
-                    let (inferred, inferred_scope) = source_scope.lookup_inferred(&param.param_id)?;
-                    self.map_fields(&inferred.normalize(&inferred_scope), &inferred_scope, scope)
+                    let (inferred, inferred_scope) = source_scope.lookup_inferred_ref(&param.param_id)?;
+                    self.map_fields(&inferred.normalize(inferred_scope), inferred_scope, scope)
                 }
                 ScopedRefView::ScopedExpr { expr, scope: portal } => self.map_fields(expr, portal, scope),
             },

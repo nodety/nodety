@@ -56,20 +56,21 @@ impl<T: Type, Ra: AsScopedRef<T>> TypeExpr<T, Ra> {
                     if param_a.param_id == param_b.param_id && param_scope_a == param_scope_b {
                         return Some((a.clone().into_scoped(), ScopePointer::clone(scope_a)));
                     }
-                    let (Some((inferred_a, scope_a)), Some((inferred_b, scope_b))) =
-                        (scope_a.lookup_inferred(&param_a.param_id), scope_b.lookup_inferred(&param_b.param_id))
-                    else {
+                    let (Some((inferred_a, scope_a)), Some((inferred_b, scope_b))) = (
+                        scope_a.lookup_inferred_ref(&param_a.param_id),
+                        scope_b.lookup_inferred_ref(&param_b.param_id),
+                    ) else {
                         return None;
                     };
-                    TypeExpr::intersection(&inferred_a, &inferred_b, &scope_a, &scope_b)
+                    TypeExpr::intersection(inferred_a, inferred_b, scope_a, scope_b)
                 }
                 (ScopedRefView::Param(param_a), _) => {
-                    let (inferred_a, scope_a) = scope_a.lookup_inferred(&param_a.param_id)?;
-                    TypeExpr::intersection(&inferred_a, b, &scope_a, scope_b)
+                    let (inferred_a, scope_a) = scope_a.lookup_inferred_ref(&param_a.param_id)?;
+                    TypeExpr::intersection(inferred_a, b, scope_a, scope_b)
                 }
                 (_, ScopedRefView::Param(param_b)) => {
-                    let (inferred_b, scope_b) = scope_b.lookup_inferred(&param_b.param_id)?;
-                    TypeExpr::intersection(a, &inferred_b, scope_a, &scope_b)
+                    let (inferred_b, scope_b) = scope_b.lookup_inferred_ref(&param_b.param_id)?;
+                    TypeExpr::intersection(a, inferred_b, scope_a, scope_b)
                 }
                 (ScopedRefView::ScopedExpr { expr, scope: portal }, _) => {
                     TypeExpr::intersection(expr, b, portal, scope_b)
@@ -78,16 +79,16 @@ impl<T: Type, Ra: AsScopedRef<T>> TypeExpr<T, Ra> {
 
             (TypeExpr::Ref(ref_a), b) => match ref_a.view() {
                 ScopedRefView::Param(param_a) => {
-                    let (inferred_a, scope_a) = scope_a.lookup_inferred(&param_a.param_id)?;
-                    TypeExpr::intersection(&inferred_a, b, &scope_a, scope_b)
+                    let (inferred_a, scope_a) = scope_a.lookup_inferred_ref(&param_a.param_id)?;
+                    TypeExpr::intersection(inferred_a, b, scope_a, scope_b)
                 }
                 ScopedRefView::ScopedExpr { expr, scope: portal } => TypeExpr::intersection(expr, b, portal, scope_b),
             },
 
             (a, TypeExpr::Ref(ref_b)) => match ref_b.view() {
                 ScopedRefView::Param(param_b) => {
-                    let (inferred_b, scope_b) = scope_b.lookup_inferred(&param_b.param_id)?;
-                    TypeExpr::intersection(a, &inferred_b, scope_a, &scope_b)
+                    let (inferred_b, scope_b) = scope_b.lookup_inferred_ref(&param_b.param_id)?;
+                    TypeExpr::intersection(a, inferred_b, scope_a, scope_b)
                 }
                 ScopedRefView::ScopedExpr { expr, scope: portal } => TypeExpr::intersection(a, expr, scope_a, portal),
             },

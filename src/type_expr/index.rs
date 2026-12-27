@@ -72,8 +72,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 //
                 // C will get inferred using the (bound of T)['abc'] Even when T is not yet inferred.
                 ScopedRefView::Param(param) => {
-                    let (inferred, scope) = own_scope.lookup_inferred(&param.param_id)?;
-                    inferred.index(index_type, &scope, index_scope)
+                    let (inferred, scope) = own_scope.lookup_inferred_ref(&param.param_id)?;
+                    inferred.index(index_type, scope, index_scope)
                 }
                 ScopedRefView::ScopedExpr { expr, scope: portal } => expr.index(index_type, portal, index_scope),
             },

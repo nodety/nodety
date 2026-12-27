@@ -5,7 +5,7 @@ use crate::{
 };
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::OnceCell,
     collections::HashMap,
     fmt::{self, Debug},
     hash::{DefaultHasher, Hash, Hasher},
@@ -155,15 +155,16 @@ pub struct Scope<T: Type> {
 #[derive(Debug, Clone)]
 pub struct RegisteredTypeVar<T: Type> {
     parameter: TypeParameter<T, ScopedTypeRef<T>>,
-    inferred: RefCell<Option<(ScopedTypeExpr<T>, ScopePointer<T>)>>,
+    /// What was once inferred never changes, so it can be lent out.
+    inferred: OnceCell<(ScopedTypeExpr<T>, ScopePointer<T>)>,
 }
 
 impl<T: Type> RegisteredTypeVar<T> {
     /// # Arguments
     /// - `scope` (`&ScopePointer<T>`) - The scope in which this parameter is defined.
     pub fn get_boundary<'a>(&'a self, scope: &ScopePointer<T>) -> (Cow<'a, ScopedTypeExpr<T>>, ScopePointer<T>) {
-        if let Some((inferred, inferred_scope)) = self.inferred.borrow().clone() {
-            (Cow::Owned(inferred), inferred_scope)
+        if let Some((inferred, inferred_scope)) = self.inferred_ref() {
+            (Cow::Borrowed(inferred), ScopePointer::clone(inferred_scope))
         } else if let Some(bound) = &self.parameter.bound {
             (Cow::Borrowed(bound), ScopePointer::clone(scope))
         } else {
@@ -176,11 +177,16 @@ impl<T: Type> RegisteredTypeVar<T> {
     }
 
     pub fn inferred(&self) -> Option<(ScopedTypeExpr<T>, ScopePointer<T>)> {
-        self.inferred.borrow().clone()
+        self.inferred.get().cloned()
+    }
+
+    /// [Self::inferred] without cloning the type.
+    pub(crate) fn inferred_ref(&self) -> Option<(&ScopedTypeExpr<T>, &ScopePointer<T>)> {
+        self.inferred.get().map(|(inferred, scope)| (inferred, scope))
     }
 
     pub fn is_inferred(&self) -> bool {
-        self.inferred.borrow().is_some()
+        self.inferred.get().is_some()
     }
 
     /// See [TypeParameter::rigid].
@@ -224,9 +230,15 @@ impl<T: Type> ScopePointer<T> {
 
     /// Returns the inferred type and scope for a parameter, or `None` if not inferred.
     pub fn lookup_inferred(&self, parameter: &LocalParamID) -> Option<(ScopedTypeExpr<T>, ScopePointer<T>)> {
-        let (RegisteredTypeVar { inferred: ref_cell, .. }, _) = self.lookup(parameter)?;
-        let (inferred, inferred_scope) = ref_cell.borrow().clone()?;
-        Some((inferred, inferred_scope))
+        self.lookup(parameter)?.0.inferred()
+    }
+
+    /// [Self::lookup_inferred] without cloning the type.
+    pub(crate) fn lookup_inferred_ref(
+        &self,
+        parameter: &LocalParamID,
+    ) -> Option<(&ScopedTypeExpr<T>, &ScopePointer<T>)> {
+        self.lookup(parameter)?.0.inferred_ref()
     }
 
     /// Returns the effective bound (inferred, bound or Any) for the parameter.
@@ -290,7 +302,7 @@ impl<T: Type> Scope<T> {
 
     /// Defines a type parameter in this scope.
     pub fn define(&mut self, ident: LocalParamID, parameter: TypeParameter<T, ScopedTypeRef<T>>) {
-        self.parameters.insert(ident, RegisteredTypeVar { parameter, inferred: RefCell::new(None) });
+        self.parameters.insert(ident, RegisteredTypeVar { parameter, inferred: OnceCell::new() });
     }
 
     /// Sets the inferred type for a parameter (no-op if already inferred).
@@ -308,12 +320,7 @@ impl<T: Type> Scope<T> {
         if registered.is_rigid() {
             return Err(ScopeError::ParameterRigid);
         }
-        let mut inferred_ref = registered.inferred.borrow_mut();
-        if inferred_ref.is_some() {
-            return Err(ScopeError::ParameterAlreadyInferred);
-        }
-        *inferred_ref = Some((inferred, inferred_scope));
-        Ok(())
+        registered.inferred.set((inferred, inferred_scope)).map_err(|_| ScopeError::ParameterAlreadyInferred)
     }
 
     /// # Returns

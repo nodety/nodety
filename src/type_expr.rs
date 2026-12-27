@@ -337,8 +337,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
             Self::Ref(r) => match r.view() {
                 ScopedRefView::Param(ParamRef { param_id, .. }) => {
                     let (registered, param_scope) = scope.lookup(param_id)?;
-                    if let Some((inferred, inferred_scope)) = registered.inferred() {
-                        return inferred.is_never(&inferred_scope);
+                    if let Some((inferred, inferred_scope)) = registered.inferred_ref() {
+                        return inferred.is_never(inferred_scope);
                     }
                     let (boundary, boundary_scope) = registered.get_boundary(param_scope);
                     if boundary.is_never(&boundary_scope).unwrap_or(false) {
@@ -402,8 +402,8 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     if registered.is_rigid() {
                         return Some(false);
                     }
-                    let (inferred, inferred_scope) = registered.inferred()?;
-                    inferred.is_any(&inferred_scope)
+                    let (inferred, inferred_scope) = registered.inferred_ref()?;
+                    inferred.is_any(inferred_scope)
                 }
                 ScopedRefView::ScopedExpr { expr, scope } => expr.is_any(scope),
             },
@@ -425,15 +425,20 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
     ///   inference because if they don't get removed here, they could get inferred again later.
     /// - the uninferred scope for `self`
     pub fn build_uninferred_child_scope<'a>(&'a self, scope: &ScopePointer<T>) -> (Cow<'a, Self>, ScopePointer<T>) {
-        let (without_params, params) = self.extract_generic_parameters();
-        let Some(params) = params else {
-            return (without_params, ScopePointer::clone(scope));
-        };
+        (self.extract_generic_parameters().0, self.uninferred_child_scope(scope))
+    }
+
+    /// The scope of [Self::build_uninferred_child_scope]. Doesn't clone `self` to remove its parameters.
+    pub(crate) fn uninferred_child_scope(&self, scope: &ScopePointer<T>) -> ScopePointer<T> {
+        let Self::NodeSignature(sig) = self else { return ScopePointer::clone(scope) };
+        if sig.parameters.is_empty() {
+            return ScopePointer::clone(scope);
+        }
         let mut child_scope = Scope::new_child(scope);
-        for (ident, param) in params {
+        for (ident, param) in &sig.parameters {
             child_scope.define(*ident, param.clone().into_scoped());
         }
-        (without_params, ScopePointer::new(child_scope))
+        ScopePointer::new(child_scope)
     }
 
     /// If `self` has parameters, they will be attempted to be inferred from `source`.
