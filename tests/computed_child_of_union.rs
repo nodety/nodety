@@ -120,3 +120,37 @@ proptest! {
         prop_assert!(equivalent(&kept, &with_unit.join(" | ")), "{kept} vs {}", with_unit.join(" | "));
     }
 }
+
+/// A conditional gives the same type whether its test is written as a union or computes to one.
+#[test]
+fn a_conditional_distributes_over_a_computed_test() {
+    let root = ScopePointer::new_root();
+    for (test, union) in [
+        ("({a: Integer | Unit}['a'])", "(Integer | Unit)"),
+        ("(keyof {a: Any, b: Any})", "('a' | 'b')"),
+        ("((Integer | Unit) & Any)", "(Integer | Unit)"),
+        ("(1 extends Integer ? (Integer | Unit) : Never)", "(Integer | Unit)"),
+        ("({x: {a: Integer | Unit}}['x']['a'])", "(Integer | Unit)"),
+    ] {
+        for bound in ["Unit", "'a'", "Integer"] {
+            let conditional = |test: &str| expr(&format!("{test} extends {bound} ? 'then' : 'else'"));
+            let (computed, written) = (conditional(test), conditional(union));
+            assert!(written.supertype_of(&computed, &root, &root).is_supertype(), "{test} extends {bound}");
+            assert!(computed.supertype_of(&written, &root, &root).is_supertype(), "{test} extends {bound}");
+        }
+    }
+}
+
+/// The field `a` is an `Integer` or missing, so the node gives `'some'` or `'none'`.
+#[test]
+fn a_conditional_over_a_field_gives_both_branches() {
+    let test = "<T extends {}>(T) -> ((T['a']) extends Unit ? 'none' : 'some')";
+    let errors = |sink: &str| {
+        let nodes = vec![sig_u("() -> ({a: Integer | Unit})"), sig_u(test), sig_u(sink)];
+        let graph = graph(nodes, vec![(0, 1, 0, 0), (1, 2, 0, 0)]);
+
+        graph.validate(&graph.infer(&InferenceConfig::default())).len()
+    };
+    assert_eq!(errors("('some' | 'none') -> ()"), 0);
+    assert_eq!(errors("('some') -> ()"), 1);
+}

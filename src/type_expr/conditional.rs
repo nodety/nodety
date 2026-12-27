@@ -123,7 +123,7 @@ impl<T: Type, R: AsScopedRef<T>> Conditional<T, R> {
     ) -> (ConditionalDistribution<'a, T>, Vec<ConditionalDistribution<'a, T>>) {
         let mut distributions = vec![];
         let t_test_scoped: ScopedTypeExpr<T> = self.t_test.clone().into_scoped();
-        t_test_scoped.traverse_union(scope, &mut |union_expr, union_expr_scope| {
+        t_test_scoped.visit_evaluated_arms(scope, &mut |union_expr, union_expr_scope| {
             let mut inferred_scope = Scope::new_child(scope);
             let union_expr_scoped = union_expr.clone();
             if let Some(&ParamRef { param_id: param, .. }) = self.t_test.as_param() {
@@ -138,13 +138,49 @@ impl<T: Type, R: AsScopedRef<T>> Conditional<T, R> {
             } else {
                 distributions.push(ConditionalDistribution {
                     new_t_test: Cow::Owned(union_expr_scoped),
-                    new_t_test_scope: ScopePointer::clone(scope),
-                    new_then_else_scope: ScopePointer::clone(union_expr_scope),
+                    new_t_test_scope: ScopePointer::clone(union_expr_scope),
+                    new_then_else_scope: ScopePointer::clone(scope),
                 });
             };
         });
 
         (distributions.pop().expect("Unions was expected to be at least one long"), distributions)
+    }
+}
+
+impl<T: Type> ScopedTypeExpr<T> {
+    /// Calls `visit` for every arm of the union `self` evaluates to, or for `self` if it is no union.
+    ///
+    /// A conditional has to give the same type whether its test is written as a union or computes to one, like
+    /// `{a: Integer | Unit}['a']`: normalizing turns the second into the first.
+    fn visit_evaluated_arms(&self, scope: &ScopePointer<T>, visit: &mut impl FnMut(&Self, &ScopePointer<T>)) {
+        match self {
+            TypeExpr::Union(a, b) => {
+                a.visit_evaluated_arms(scope, visit);
+                b.visit_evaluated_arms(scope, visit);
+            }
+            TypeExpr::Ref(ScopedTypeRef::ScopedExpr { expr, scope: portal }) => {
+                expr.visit_evaluated_arms(portal, visit);
+            }
+            TypeExpr::Ref(ScopedTypeRef::Param(param)) => match scope.lookup_inferred(&param.param_id) {
+                Some((inferred, inferred_scope)) => inferred.visit_evaluated_arms(&inferred_scope, visit),
+                None => visit(self, scope),
+            },
+            TypeExpr::Index { .. }
+            | TypeExpr::KeyOf(_)
+            | TypeExpr::Intersection(..)
+            | TypeExpr::Conditional(_)
+            | TypeExpr::Mapped(_)
+            | TypeExpr::Operation { .. } => {
+                let evaluated = self.normalize(scope);
+                if std::mem::discriminant(&evaluated) == std::mem::discriminant(self) {
+                    visit(self, scope);
+                } else {
+                    evaluated.visit_evaluated_arms(scope, visit);
+                }
+            }
+            _ => visit(self, scope),
+        }
     }
 }
 
