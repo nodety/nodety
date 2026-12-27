@@ -279,6 +279,11 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
         parent_scope: &ScopePointer<T>,
         child_scope: &ScopePointer<T>,
     ) -> SupertypeResult<DetailedSupertypeDiagnostics<T>> {
+        // Most types fit, and collecting the diagnostics clones the whole of a union for each of its arms that doesn't fit,
+        // even if another one does.
+        if self.supertype_of(child, parent_scope, child_scope).is_supertype() {
+            return SupertypeResult::Supertype;
+        }
         self.supertype_of_impl::<DetailedSupertypeDiagnostics<T>, R2>(child, parent_scope, child_scope).into()
     }
 

@@ -71,25 +71,24 @@ impl<T: Type> Candidate<T> {
             let fits = |t: &ScopedTypeExpr<T>, scope: &ScopePointer<T>| {
                 bound.supertype_of(t, param_scope, scope).is_supertype() && !t.could_widen(scope)
             };
-            candidates = candidates
-                .into_iter()
-                .filter_map(|candidate| {
-                    if fits(&candidate.t, &candidate.scope) {
-                        return Some(candidate);
+            candidates.retain_mut(|candidate| {
+                if fits(&candidate.t, &candidate.scope) {
+                    return true;
+                }
+                if !upper_bounds {
+                    return false;
+                }
+                // A parameter that flows into a union can be any part of it, so it is the part within the bound.
+                let mut arms = Vec::new();
+                candidate.t.traverse_union(&candidate.scope, &mut |arm, scope| {
+                    if fits(arm, scope) {
+                        arms.push(TypeExpr::scope_portal(arm.clone(), ScopePointer::clone(scope)));
                     }
-                    if !upper_bounds {
-                        return None;
-                    }
-                    // A parameter that flows into a union can be any part of it, so it is the part within the bound.
-                    let mut arms = Vec::new();
-                    candidate.t.traverse_union(&candidate.scope, &mut |arm, scope| {
-                        if fits(arm, scope) {
-                            arms.push(TypeExpr::scope_portal(arm.clone(), ScopePointer::clone(scope)));
-                        }
-                    });
-                    (!arms.is_empty()).then(|| Candidate { t: TypeExpr::from_unions(arms), ..candidate })
-                })
-                .collect();
+                });
+                let any_fits = !arms.is_empty();
+                candidate.t = TypeExpr::from_unions(arms);
+                any_fits
+            });
         }
 
         if candidates.is_empty() {

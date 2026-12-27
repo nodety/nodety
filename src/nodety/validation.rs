@@ -202,7 +202,7 @@ impl<T: Type> Nodety<T> {
             };
             let Some(target_port) = target_ports.get_port_type(edge.weight().target_port) else { continue };
 
-            match supertype_with_details(target_port, source_port, target_scope, source_scope) {
+            match target_port.supertype_of_detailed(source_port, target_scope, source_scope) {
                 SupertypeResult::Supertype => (),
                 SupertypeResult::Unrelated(d) => errors.push(ValidationError {
                     location: GraphLocation::Edge(edge.id().index()),
@@ -242,7 +242,7 @@ impl<T: Type> Nodety<T> {
 
                 let port_type = port_type.clone().into_scoped();
                 let default_type = default_type.clone().into_scoped();
-                match supertype_with_details(&port_type, &default_type, scope, scope) {
+                match port_type.supertype_of_detailed(&default_type, scope, scope) {
                     SupertypeResult::Supertype => (), // all ok
                     SupertypeResult::Unrelated(d) => errors.push(ValidationError {
                         location: GraphLocation::InputPort { node_idx: node_idx.index(), input_idx: *input_idx },
@@ -353,7 +353,7 @@ impl<T: Type> Nodety<T> {
                     } else {
                         parent.effects.clone().union_with(parent.handles.clone())
                     };
-                    supertype_with_details(&allowed.into_scoped(), &effects, parent_scope, scope)
+                    allowed.supertype_of_detailed(&effects, parent_scope, scope)
                 }
                 None => match effect_bound {
                     Some(bound) => bound.supertype_of_detailed(&effects, &root_scope, scope),
@@ -370,20 +370,6 @@ impl<T: Type> Nodety<T> {
         }
         errors
     }
-}
-
-/// [TypeExpr::supertype_of_detailed] for types that mostly fit: collecting the diagnostics clones the whole of a union
-/// for each of its arms that doesn't fit, even if another one does.
-fn supertype_with_details<T: Type>(
-    parent: &ScopedTypeExpr<T>,
-    child: &ScopedTypeExpr<T>,
-    parent_scope: &ScopePointer<T>,
-    child_scope: &ScopePointer<T>,
-) -> SupertypeResult<DetailedSupertypeDiagnostics<T>> {
-    if parent.supertype_of(child, parent_scope, child_scope).is_supertype() {
-        return SupertypeResult::Supertype;
-    }
-    parent.supertype_of_detailed(child, parent_scope, child_scope)
 }
 
 /// The error for a flow from `source` into `target` that can't be checked because `target` references uninferred
