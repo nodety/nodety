@@ -90,11 +90,13 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 keys.index(index_type, &keys_scope, index_scope)
             }
             Self::Mapped(mapped) => mapped.evaluate(own_scope)?.index(index_type, own_scope, index_scope),
+            Self::Conditional(conditional) => {
+                conditional.distribute(own_scope)?.index(index_type, own_scope, index_scope)
+            }
 
             // These can't be indexed.
             Self::NodeSignature(_) => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
             Self::PortTypes(_) => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
-            Self::Conditional { .. } => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
             Self::Any => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
             Self::Never => Some((TypeExpr::Any, ScopePointer::clone(own_scope))),
         }

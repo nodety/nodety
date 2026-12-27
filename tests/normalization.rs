@@ -24,3 +24,20 @@ fn test_normalize_conditional() {
 
     assert_eq!(normalized, expr("Integer"));
 }
+
+#[test]
+fn test_normalize_index_and_keyof_of_conditional() {
+    let index = expr("(T extends Unit ? {a: Integer} : {b: String})['a']");
+    let keyof = expr("keyof (T extends Unit ? {a: Integer} : {b: String})");
+
+    let scope: Scope<DemoType> = "<T>".parse().unwrap();
+    scope.infer(&"T".into(), expr("Unit"), ScopePointer::new_root()).unwrap();
+    let scope = ScopePointer::new(scope);
+    assert_eq!(index.normalize(&scope), expr("Integer"));
+    assert_eq!(keyof.normalize(&scope), expr("'a'"));
+
+    // Unknown as long as the branch is.
+    let uninferred = ScopePointer::new("<T>".parse().unwrap());
+    assert_eq!(index.normalize(&uninferred), index);
+    assert_eq!(keyof.normalize(&uninferred), keyof);
+}

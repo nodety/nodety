@@ -98,8 +98,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 Some((T::keyof_node_signature(node_signature).into(), ScopePointer::clone(scope)))
             }
             Self::PortTypes(_) => Some((TypeExpr::Never, ScopePointer::clone(scope))),
-            // @todo
-            Self::Conditional { .. } => Some((TypeExpr::Never, ScopePointer::clone(scope))),
+            Self::Conditional(conditional) => conditional.distribute(scope)?.keyof(scope),
             Self::Never => Some((TypeExpr::Never, ScopePointer::clone(scope))),
         }
     }
