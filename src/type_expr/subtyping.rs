@@ -658,19 +658,14 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                     .is_some_and(|(inferred, scope)| inferred.is_optional_in_constructor(&scope)),
             },
             // Computed, possibly to a union. What can't be computed yet is not optional.
-            TypeExpr::Operation { .. }
-            | TypeExpr::KeyOf(_)
-            | TypeExpr::Index { .. }
-            | TypeExpr::Intersection(..)
-            | TypeExpr::Conditional(_)
-            | TypeExpr::Mapped(_) => match self.normalize(scope) {
-                TypeExpr::Operation { .. }
-                | TypeExpr::KeyOf(_)
-                | TypeExpr::Index { .. }
-                | TypeExpr::Intersection(..)
-                | TypeExpr::Conditional(_)
-                | TypeExpr::Mapped(_) => false,
-                computed => computed.is_optional_in_constructor(scope),
+            _ => match self.normalize(scope) {
+                computed @ (TypeExpr::Type(_)
+                | TypeExpr::Any
+                | TypeExpr::Union(..)
+                | TypeExpr::Bounded { .. }
+                | TypeExpr::Constructor { .. }
+                | TypeExpr::Ref(_)) => computed.is_optional_in_constructor(scope),
+                _ => false,
             },
         }
     }
