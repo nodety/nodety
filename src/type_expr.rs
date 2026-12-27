@@ -664,16 +664,8 @@ impl<T: Type> ScopedTypeExpr<T> {
     /// If the root expression does not have any parameters, returns a borrowed
     /// reference to self. Otherwise, returns an owned copy of self with all
     /// parameters removed (only one level).
-    pub fn without_params<'a>(&'a self) -> Cow<'a, Self> {
-        match self {
-            Self::NodeSignature(sig) if !sig.parameters.is_empty() => {
-                Cow::Owned(Self::NodeSignature(Box::new(NodeSignature {
-                    parameters: TypeParameters::default(),
-                    ..*sig.clone()
-                })))
-            }
-            expr => Cow::Borrowed(expr),
-        }
+    pub fn without_params(&self) -> Cow<'_, Self> {
+        self.extract_generic_parameters().0
     }
 
     /// # Returns

@@ -8,14 +8,14 @@
 //! parsed directly; parse into [ParamRef](crate::type_expr::ParamRef) and use
 //! [try_into_concrete](crate::type_expr::TypeExpr::try_into_concrete).
 #[cfg(test)]
-use crate::type_expr::{ParameterizedTypeExpr, ScopedTypeExpr};
+use crate::type_expr::{ParamRef, ParameterizedTypeExpr, ScopedTypeExpr};
 use crate::{
     demo_type::{DemoOperator, DemoType, SIUnit},
     nodety::node::TypeHints,
     scope::{LocalParamID, Scope, type_parameter::TypeParameter},
     r#type::Type,
     type_expr::{
-        ConstructorParams, ParamRef, ParamTypeRef, ScopedTypeRef, TypeExpr,
+        ConstructorParams, ParamTypeRef, ScopedTypeRef, TypeExpr,
         conditional::Conditional,
         mapped::Mapped,
         node_signature::{NodeSignature, port_types::PortTypes, type_parameters::TypeParameters},
@@ -523,24 +523,24 @@ fn parse_type_hints<T: ParsableType, R: ParamTypeRef>(s: &str) -> IResult<&str, 
         .parse(s)
 }
 
+/// Runs `parser` on the entire input. Returns an error if parsing fails or if any input but whitespace remains.
+fn parse_all<'a, O>(input: &'a str, parser: impl FnOnce(&'a str) -> IResult<&'a str, O>) -> Result<O, ParseError> {
+    let (rest, output) = parser(input).map_err(|e| ParseError::from_nom_err(input, e))?;
+    if !rest.trim().is_empty() {
+        return Err(ParseError {
+            message: format!("unexpected remaining input: {rest:?}"),
+            remaining: rest.to_string(),
+            offset: input.len() - rest.len(),
+        });
+    }
+    Ok(output)
+}
+
 impl<T: ParsableType, R: ParamTypeRef> FromStr for TypeExpr<T, R> {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match parse_type_expr(s) {
-            Ok((rest, expr)) => {
-                if rest.trim().is_empty() {
-                    Ok(expr)
-                } else {
-                    Err(ParseError {
-                        message: format!("unexpected remaining input: {:?}", rest),
-                        remaining: rest.to_string(),
-                        offset: s.len() - rest.len(),
-                    })
-                }
-            }
-            Err(e) => Err(ParseError::from_nom_err(s, e)),
-        }
+        parse_all(s, parse_type_expr)
     }
 }
 
@@ -548,20 +548,7 @@ impl<T: ParsableType, R: ParamTypeRef> FromStr for NodeSignature<T, R> {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match parse_node_signature(s) {
-            Ok((rest, sig)) => {
-                if rest.trim().is_empty() {
-                    Ok(sig)
-                } else {
-                    Err(ParseError {
-                        message: format!("unexpected remaining input: {:?}", rest),
-                        remaining: rest.to_string(),
-                        offset: s.len() - rest.len(),
-                    })
-                }
-            }
-            Err(e) => Err(ParseError::from_nom_err(s, e)),
-        }
+        parse_all(s, parse_node_signature)
     }
 }
 
@@ -569,50 +556,19 @@ impl<T: ParsableType> FromStr for Scope<T> {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match parse_type_parameter_declarations::<T, ParamRef>(s) {
-            Ok((rest, params)) => {
-                if rest.trim().is_empty() {
-                    let mut scope = Scope::new_root();
-                    for (param_id, param) in params {
-                        scope.define(
-                            param_id,
-                            <TypeParameter<T, ParamRef> as Into<TypeParameter<T, ScopedTypeRef<T>>>>::into(param),
-                        );
-                    }
-                    Ok(scope)
-                } else {
-                    Err(ParseError {
-                        message: format!("unexpected remaining input: {:?}", rest),
-                        remaining: rest.to_string(),
-                        offset: s.len() - rest.len(),
-                    })
-                }
-            }
-            Err(e) => Err(ParseError::from_nom_err(s, e)),
+        let mut scope = Scope::new_root();
+        for (param_id, param) in parse_all(s, parse_type_parameter_declarations::<T, ScopedTypeRef<T>>)? {
+            scope.define(param_id, param);
         }
+        Ok(scope)
     }
 }
 
-/// Parse the entire input as type parameters. Returns an error if parsing fails
-/// or if any input remains after parsing.
 impl<T: ParsableType, R: ParamTypeRef> FromStr for TypeParameters<T, R> {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match parse_type_parameter_declarations::<T, R>(s) {
-            Ok((rest, params)) => {
-                if rest.trim().is_empty() {
-                    Ok(params)
-                } else {
-                    Err(ParseError {
-                        message: format!("unexpected remaining input: {:?}", rest),
-                        remaining: rest.to_string(),
-                        offset: s.len() - rest.len(),
-                    })
-                }
-            }
-            Err(e) => Err(ParseError::from_nom_err(s, e)),
-        }
+        parse_all(s, parse_type_parameter_declarations)
     }
 }
 
@@ -620,20 +576,7 @@ impl<T: ParsableType, R: ParamTypeRef> FromStr for TypeHints<T, R> {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match parse_type_hints::<T, R>(s) {
-            Ok((rest, hints)) => {
-                if rest.trim().is_empty() {
-                    Ok(hints)
-                } else {
-                    Err(ParseError {
-                        message: format!("unexpected remaining input: {:?}", rest),
-                        remaining: rest.to_string(),
-                        offset: s.len() - rest.len(),
-                    })
-                }
-            }
-            Err(e) => Err(ParseError::from_nom_err(s, e)),
-        }
+        parse_all(s, parse_type_hints)
     }
 }
 

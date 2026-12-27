@@ -4,7 +4,6 @@ use crate::{
     type_expr::{
         AsScopedRef, ConcreteTypeExpr, ErasedScopedTypeRef, NoRef, ParamRef, ParameterizedTypeExpr, ScopedTypeExpr,
         ScopedTypeRef, TypeExpr, TypeRef,
-        conditional::Conditional,
         node_signature::{NodeSignature, port_types::PortTypes, type_parameters::TypeParameters},
     },
 };
@@ -138,13 +137,7 @@ impl<T: Type, R: TypeRef> TypeExpr<T, R> {
             Self::Intersection(a, b) => {
                 TypeExpr::Intersection(Box::new(a.try_map_refs_mut(mapper)?), Box::new(b.try_map_refs_mut(mapper)?))
             }
-            Self::Conditional(conditional) => TypeExpr::Conditional(Box::new(Conditional {
-                t_test: conditional.t_test.try_map_refs_mut(mapper)?,
-                t_test_bound: conditional.t_test_bound.try_map_refs_mut(mapper)?,
-                t_then: conditional.t_then.try_map_refs_mut(mapper)?,
-                t_else: conditional.t_else.try_map_refs_mut(mapper)?,
-                infer: conditional.infer,
-            })),
+            Self::Conditional(conditional) => TypeExpr::Conditional(Box::new(conditional.try_map_refs_mut(mapper)?)),
             Self::Bounded { lower, upper } => TypeExpr::Bounded {
                 lower: Box::new(lower.try_map_refs_mut(mapper)?),
                 upper: Box::new(upper.try_map_refs_mut(mapper)?),

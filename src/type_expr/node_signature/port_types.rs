@@ -83,8 +83,8 @@ impl<'a, T: Type, R: TypeRef> IntoIterator for &'a mut PortTypes<T, R> {
 impl<T: Type, R: AsScopedRef<T>> PortTypes<T, R> {
     pub fn normalize(&self, scope: &ScopePointer<T>) -> PortTypes<T, ScopedTypeRef<T>> {
         PortTypes {
-            ports: self.ports.clone().into_iter().map(|port| port.normalize(scope)).collect(),
-            varg: self.varg.clone().map(|varg| varg.normalize(scope)),
+            ports: self.ports.iter().map(|port| port.normalize(scope)).collect(),
+            varg: self.varg.as_ref().map(|varg| varg.normalize(scope)),
         }
     }
 }

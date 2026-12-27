@@ -557,11 +557,6 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                         break;
                     };
                     let Some(child_arg) = child_ports.get_port_type(i) else {
-                        // if i >= parent_ports.ports.len() {
-                        //     // Child has no vargs but parent has and this is one of them
-                        //     // This is fine
-                        //     return Ok(())
-                        // }
                         return Err(Unrelated(D::new(parent, child, Some(NoSupertypeLayerReason::PortTypesArity))));
                     };
                     parent_arg.supertype_of_impl::<D, R2>(child_arg, &parent_scope, &child_scope).map_err(|e| {

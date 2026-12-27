@@ -2,8 +2,7 @@ use crate::{
     scope::ScopePointer,
     r#type::Type,
     type_expr::{
-        AsScopedRef, ConstructorParams, ScopedRefView, ScopedTypeExpr, ScopedTypeRef, TypeExpr,
-        conditional::Conditional, mapped::Mapped,
+        AsScopedRef, ScopedRefView, ScopedTypeExpr, ScopedTypeRef, TypeExpr, conditional::Conditional, mapped::Mapped,
     },
 };
 
@@ -125,10 +124,7 @@ impl<T: Type, R: AsScopedRef<T>> TypeExpr<T, R> {
                 if parameters.is_empty() {
                     return TypeExpr::Type(inner.clone());
                 }
-                let mut normalized_params = ConstructorParams::new();
-                for (ident, param) in parameters {
-                    normalized_params.insert(ident.clone(), param.normalize(&scope));
-                }
+                let normalized_params = parameters.iter().map(|(k, v)| (k.clone(), v.normalize(&scope))).collect();
                 TypeExpr::Constructor { inner: inner.clone(), parameters: normalized_params }
             }
 
@@ -246,12 +242,4 @@ mod tests {
         let conditional = expr("(Unit|String) extends Unit ? Never : String");
         assert_eq!(expr("String"), conditional.normalize_naive());
     }
-
-    // #[test]
-    // fn test_normalize_operation() {
-    //     let operation = expr("Any * Any");
-    //     let normalized = operation.normalize_naive();
-    //     dbg!(&normalized);
-    //     // assert_eq!(normalized, expr("() -> ()"));
-    // }
 }
