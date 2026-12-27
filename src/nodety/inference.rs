@@ -149,18 +149,14 @@ pub type Scopes<T> = BTreeMap<NodeIndex, ScopePointer<T>>;
 /// Every scope reached loses its inferred types, so call this when nothing reads them anymore: in a [`ScopePointer`]
 /// kept from `scopes` all parameters are uninferred afterwards.
 pub fn free_scopes<T: Type>(scopes: Scopes<T>) {
-    let mut visited = HashSet::new();
     let mut waiting: Vec<_> = scopes.into_values().collect();
+    // A scope that comes again has no inferred types left, and parents end, so this ends.
     while let Some(scope) = waiting.pop() {
-        if visited.contains(&scope) {
-            continue;
-        }
         waiting.extend(scope.parent().clone());
         for (inferred, inferred_scope) in scope.take_inferred() {
             inferred.traverse(&inferred_scope, &mut |_, scope, _| waiting.push(ScopePointer::clone(scope)), false);
             waiting.push(inferred_scope);
         }
-        visited.insert(scope);
     }
 }
 
